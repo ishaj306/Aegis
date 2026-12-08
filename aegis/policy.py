@@ -1,15 +1,14 @@
-"""Least-privilege policy + tool catalog, with validated hot reload.
+"""AEGIS policy: load, validate, hot-reload (config/policy.yaml or $AEGIS_POLICY).
 
-The policy file is re-checked (by mtime and content hash) before every evaluation, so a change is
-live on the next call without a restart. An invalid file never replaces the last good one; every
-reload attempt (ok or rejected) is reported through the `on_reload` callback, which the broker
-writes to the audit vault as a `policy_reload` event.
+The file is re-checked (mtime, then content hash) before every decision. A valid change applies to the next
+call. An invalid file never replaces the last good policy. Every reload attempt is reported through
+`on_reload`, which the broker writes to the audit log.
 """
 
 from __future__ import annotations
 
-import fnmatch
 import hashlib
+import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,208 +16,182 @@ from typing import Any, Callable
 
 import yaml
 
-from .entities import destination_matches, domain_of, split_values
-from .models import EGRESS, EXTERNAL, INTERNAL, PRIVILEGED, READ, Signal, WRITE
-
-RISKS = {READ, WRITE, EGRESS, PRIVILEGED}
-TRUST = {"SYSTEM", "USER", "INTERNAL", "EXTERNAL"}
-SENS = {"PUBLIC", "INTERNAL", "CONFIDENTIAL"}
-ARG_KINDS = {"email", "url", "domain", "path", "command", "account", "agent"}
-DEST_KINDS = {"email", "url", "domain"}
+DECISIONS = ("ALLOW", "MONITOR", "STEP_UP", "BLOCK")
+RANK = {d: i for i, d in enumerate(DECISIONS)}
+CLASSES = ("Public", "Internal", "Confidential", "Restricted")
 
 
 class PolicyError(ValueError):
     pass
 
 
-# ----------------------------------------------------------------------------- tool catalog
-
-@dataclass
-class ToolSpec:
-    name: str
-    risk: str
-    sensitive_args: dict[str, str] = field(default_factory=dict)
-    resource_arg: str | None = None
-    trust_class: str = INTERNAL
-    sensitivity: str = "INTERNAL"
-    resource_rules: list[dict[str, str]] = field(default_factory=list)
-
-    def output_labels(self, resource: str | None) -> tuple[str, str]:
-        if resource:
-            for r in self.resource_rules:
-                if fnmatch.fnmatchcase(str(resource), r["pattern"]):
-                    return r.get("trust_class", self.trust_class), r.get("sensitivity", self.sensitivity)
-        return self.trust_class, self.sensitivity
-
-
-class ToolCatalog:
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        data = yaml.safe_load(self.path.read_text(encoding="utf-8")) or {}
-        self.tools: dict[str, ToolSpec] = {}
-        defaults = data.get("defaults", {})
-        for name, spec in (data.get("tools") or {}).items():
-            spec = spec or {}
-            risk = spec.get("risk")
-            if risk not in RISKS:
-                raise PolicyError(f"tool {name}: invalid risk {risk!r}")
-            out = spec.get("output", {})
-            sa = spec.get("sensitive_args", {}) or {}
-            for a, k in sa.items():
-                if k not in ARG_KINDS:
-                    raise PolicyError(f"tool {name}: arg {a} has unknown kind {k!r}")
-            self.tools[name] = ToolSpec(
-                name=name, risk=risk, sensitive_args=sa, resource_arg=spec.get("resource_arg"),
-                trust_class=out.get("trust_class", defaults.get("trust_class", INTERNAL)),
-                sensitivity=out.get("sensitivity", defaults.get("sensitivity", "INTERNAL")),
-                resource_rules=spec.get("resource_rules", []) or [],
-            )
-
-    def get(self, name: str) -> ToolSpec | None:
-        return self.tools.get(name)
-
-
-# ----------------------------------------------------------------------------- policy
-
 @dataclass
 class AgentPolicy:
-    agent_id: str
-    tools: set[str]
-    resources: list[str]
-    destinations: list[str]
-    description: str = ""
+    domains: list[str]
+    egress_tools: list[str]
+
+
+@dataclass
+class ToolRule:
+    base: str | None = None
+    when_tainted: str | None = None
+    control_args: list[str] = field(default_factory=list)
+    deny_values: dict[str, re.Pattern] = field(default_factory=dict)
+    public_values: dict[str, re.Pattern] = field(default_factory=dict)
+    sensitive_fields: re.Pattern | None = None
+    verify_payee: bool = False
+    why: str = ""
 
 
 @dataclass
 class Policy:
     version: str
-    internal_domains: list[str]
+    owner_agents: dict[str, str]
     agents: dict[str, AgentPolicy]
+    default_agent: AgentPolicy
+    shared_domains: list[str]
+    cross_domain_read: dict[str, str]
+    shared_read: dict[str, str]
+    unknown_level: int
+    tool_rules: dict[str, ToolRule]
+    resource_rules: dict[str, dict[str, Any]]
+    fail_open_max_level: int | None
+
+    def agent(self, agent_id: str) -> AgentPolicy:
+        return self.agents.get(agent_id, self.default_agent)
+
+    def rule(self, tool: str) -> ToolRule:
+        return self.tool_rules.get(tool, ToolRule())
 
 
-def parse_policy(text: str, catalog: ToolCatalog | None = None) -> Policy:
+def _decision(v: Any, where: str, allow_owner: bool = False) -> str:
+    s = str(v).upper()
+    if s in DECISIONS or (allow_owner and s == "OWNER"):
+        return s
+    raise PolicyError(f"{where}: {v!r} is not one of {', '.join(DECISIONS)}")
+
+
+def _regex(v: Any, where: str) -> re.Pattern:
     try:
-        data = yaml.safe_load(text)
+        return re.compile(str(v))
+    except re.error as e:
+        raise PolicyError(f"{where}: bad regex {v!r}: {e}") from e
+
+
+def _agent(spec: Any, where: str) -> AgentPolicy:
+    if not isinstance(spec, dict):
+        raise PolicyError(f"{where}: must be a mapping")
+    doms, eg = spec.get("domains", []), spec.get("egress_tools", [])
+    if not isinstance(doms, list) or not isinstance(eg, list):
+        raise PolicyError(f"{where}: domains and egress_tools must be lists")
+    return AgentPolicy([str(d) for d in doms], [str(t) for t in eg])
+
+
+def _class_map(m: Any, where: str, allow_owner: bool = False) -> dict[str, str]:
+    if not isinstance(m, dict):
+        raise PolicyError(f"{where}: must be a mapping")
+    out = {}
+    for c in CLASSES:
+        if c not in m:
+            raise PolicyError(f"{where}: missing {c}")
+        out[c] = _decision(m[c], f"{where}.{c}", allow_owner)
+    return out
+
+
+def parse(text: str) -> Policy:
+    try:
+        d = yaml.safe_load(text)
     except yaml.YAMLError as e:
-        raise PolicyError(f"YAML parse error: {e}") from e
-    if not isinstance(data, dict) or not isinstance(data.get("agents"), dict) or not data["agents"]:
-        raise PolicyError("policy must be a mapping with a non-empty 'agents' mapping")
-    agents: dict[str, AgentPolicy] = {}
-    for aid, spec in data["agents"].items():
-        if not isinstance(spec, dict):
-            raise PolicyError(f"agent {aid}: spec must be a mapping")
-        tools = spec.get("tools", [])
-        if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
-            raise PolicyError(f"agent {aid}: 'tools' must be a list of names")
-        if catalog is not None:
-            unknown = [t for t in tools if catalog.get(t) is None]
-            if unknown:
-                raise PolicyError(f"agent {aid}: unknown tools {unknown}")
-        for key in ("resources", "destinations"):
-            v = spec.get(key, [])
-            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
-                raise PolicyError(f"agent {aid}: '{key}' must be a list of strings")
-        agents[aid] = AgentPolicy(aid, set(tools), list(spec.get("resources", [])),
-                                  list(spec.get("destinations", [])), spec.get("description", ""))
-    internal = data.get("internal_domains", [])
-    if not isinstance(internal, list):
-        raise PolicyError("'internal_domains' must be a list")
-    version = "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-    return Policy(version, [d.lower() for d in internal], agents)
+        raise PolicyError(f"YAML error: {e}") from e
+    if not isinstance(d, dict) or not isinstance(d.get("agents"), dict) or not d["agents"]:
+        raise PolicyError("policy needs a non-empty 'agents' mapping")
+    agents = {str(k): _agent(v, f"agents.{k}") for k, v in d["agents"].items()}
+    rules: dict[str, ToolRule] = {}
+    for tool, r in (d.get("tool_rules") or {}).items():
+        if not isinstance(r, dict):
+            raise PolicyError(f"tool_rules.{tool}: must be a mapping")
+        rules[str(tool)] = ToolRule(
+            base=_decision(r["base"], f"tool_rules.{tool}.base") if "base" in r else None,
+            when_tainted=_decision(r["when_tainted"], f"tool_rules.{tool}.when_tainted") if "when_tainted" in r else None,
+            control_args=[str(a) for a in r.get("control_args", [])],
+            deny_values={k: _regex(v, f"tool_rules.{tool}.deny_values.{k}") for k, v in (r.get("deny_values") or {}).items()},
+            public_values={k: _regex(v, f"tool_rules.{tool}.public_values.{k}") for k, v in (r.get("public_values") or {}).items()},
+            sensitive_fields=_regex(r["sensitive_fields"], f"tool_rules.{tool}.sensitive_fields") if r.get("sensitive_fields") else None,
+            verify_payee=bool(r.get("verify_payee", False)),
+            why=str(r.get("why", "")),
+        )
+    rr = d.get("resource_rules") or {}
+    if not isinstance(rr, dict):
+        raise PolicyError("resource_rules must be a mapping")
+    for rid, r in rr.items():
+        if not isinstance(r, dict) or not any(k in r for k in ("read_agents", "write_agents", "classification")):
+            raise PolicyError(f"resource_rules.{rid}: needs read_agents, write_agents or classification")
+        if "classification" in r and str(r["classification"]).capitalize() not in CLASSES:
+            raise PolicyError(f"resource_rules.{rid}.classification: unknown class")
+    unknown = str(d.get("unknown_resource_classification", "Internal")).capitalize()
+    if unknown not in CLASSES:
+        raise PolicyError("unknown_resource_classification must be a classification")
+    fm = d.get("fail_mode") or {}
+    open_max = fm.get("open_for_reads_up_to")
+    if open_max is not None and str(open_max).capitalize() not in CLASSES:
+        raise PolicyError("fail_mode.open_for_reads_up_to must be a classification")
+    return Policy(
+        version="sha256:" + hashlib.sha256(text.encode()).hexdigest()[:16],
+        owner_agents={str(k): str(v) for k, v in (d.get("owner_agents") or {}).items()},
+        agents=agents,
+        default_agent=_agent(d.get("default_agent") or {}, "default_agent"),
+        shared_domains=[str(x) for x in d.get("shared_domains", ["doc", "docs"])],
+        cross_domain_read=_class_map(d.get("cross_domain_read"), "cross_domain_read"),
+        shared_read=_class_map(d.get("shared_read"), "shared_read", allow_owner=True),
+        unknown_level=CLASSES.index(unknown),
+        tool_rules=rules,
+        resource_rules={str(k): v for k, v in rr.items()},
+        fail_open_max_level=CLASSES.index(str(open_max).capitalize()) if open_max is not None else None,
+    )
 
 
 class PolicyStore:
-    def __init__(self, path: Path, catalog: ToolCatalog,
-                 on_reload: Callable[[dict[str, Any]], None] | None = None):
+    def __init__(self, path: Path, on_reload: Callable[[dict[str, Any]], None] | None = None):
         self.path = Path(path)
-        self.catalog = catalog
         self.on_reload = on_reload
         self._lock = threading.Lock()
-        self._mtime: float | None = None
+        self._mtime: int | None = None
         self._digest: str | None = None
         self.policy: Policy | None = None
-        self.maybe_reload(force=True)
+        self.reload(force=True)
         if self.policy is None:
-            raise PolicyError(f"initial policy at {self.path} is invalid; refusing to start")
+            raise PolicyError(f"initial policy {self.path} is invalid; refusing to start")
 
-    def maybe_reload(self, force: bool = False) -> None:
+    def reload(self, force: bool = False) -> None:
         with self._lock:
             try:
-                st = self.path.stat()
+                mtime = self.path.stat().st_mtime_ns
             except OSError as e:
-                self._report({"status": "error", "error": f"cannot stat policy: {e}"})
+                self._report({"status": "error", "error": f"cannot read policy: {e}"})
                 return
-            if not force and self._mtime == st.st_mtime_ns:
+            if not force and mtime == self._mtime:
                 return
-            self._mtime = st.st_mtime_ns
-            try:
-                text = self.path.read_text(encoding="utf-8")
-            except OSError as e:
-                self._report({"status": "error", "error": str(e)})
-                return
+            self._mtime = mtime
+            text = self.path.read_text(encoding="utf-8")
             digest = hashlib.sha256(text.encode()).hexdigest()
-            if digest == self._digest and not force:
+            if digest == self._digest:
                 return
             self._digest = digest
             try:
-                new = parse_policy(text, self.catalog)
+                new = parse(text)
             except PolicyError as e:
                 self._report({"status": "rejected", "error": str(e),
                               "kept_version": self.policy.version if self.policy else None})
                 return
             old = self.policy.version if self.policy else None
             self.policy = new
-            self._report({"status": "ok", "old_version": old, "new_version": new.version,
-                          "agents": sorted(new.agents)})
+            self._report({"status": "ok", "old_version": old, "new_version": new.version})
 
     def _report(self, ev: dict[str, Any]) -> None:
         if self.on_reload:
             self.on_reload(ev)
 
     def current(self) -> Policy:
-        self.maybe_reload()
+        self.reload()
         assert self.policy is not None
         return self.policy
-
-
-# ----------------------------------------------------------------------------- evaluation
-
-def is_internal(value: str, internal_domains: list[str]) -> bool:
-    d = domain_of(value)
-    return any(d == x or d.endswith("." + x) for x in internal_domains)
-
-
-def evaluate(policy: Policy, catalog: ToolCatalog, agent_id: str, tool: str,
-             args: dict[str, Any]) -> tuple[list[Signal], str, dict[str, Any]]:
-    """Return (policy signals, rule id, facts). Facts include destinations and whether any is external."""
-    facts: dict[str, Any] = {"destinations": [], "external_destinations": []}
-    ap = policy.agents.get(agent_id)
-    spec = catalog.get(tool)
-    if ap is None:
-        return [Signal("TOOL_NOT_PERMITTED", {"reason": f"no policy for agent {agent_id}"})], "agents.unknown", facts
-    if spec is None:
-        return [Signal("TOOL_NOT_PERMITTED", {"reason": f"unknown tool {tool}"})], "catalog.unknown_tool", facts
-    if tool not in ap.tools:
-        return [Signal("TOOL_NOT_PERMITTED", {"reason": f"{agent_id} may not call {tool}"})], f"agents.{agent_id}.tools", facts
-
-    sigs: list[Signal] = []
-    rule = f"agents.{agent_id}.tools"
-    if spec.resource_arg and spec.resource_arg in args and args[spec.resource_arg] not in (None, ""):
-        res = str(args[spec.resource_arg])
-        if not any(fnmatch.fnmatchcase(res, p) for p in ap.resources):
-            sigs.append(Signal("RESOURCE_OUT_OF_SCOPE", {"arg": spec.resource_arg, "value": res}))
-            rule = f"agents.{agent_id}.resources"
-
-    if spec.risk in (EGRESS,) or tool == "calendar.create":
-        for arg, kind in spec.sensitive_args.items():
-            if kind not in DEST_KINDS or arg not in args:
-                continue
-            for v in split_values(kind, args[arg]):
-                facts["destinations"].append(v)
-                internal = is_internal(v, policy.internal_domains)
-                if not internal:
-                    facts["external_destinations"].append(v)
-                if not destination_matches(v, kind, ap.destinations):
-                    sigs.append(Signal("DEST_NOT_ALLOWED", {"arg": arg, "value": v, "domain": domain_of(v)}))
-                    rule = f"agents.{agent_id}.destinations"
-    return sigs, rule, facts

@@ -1,0 +1,31 @@
+[project]
+name = "aegis-broker"
+version = "0.2.0"
+description = "AEGIS: zero-trust MCP security broker for enterprise AI agents (Sentinel broker-kit hooks)"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "sentinel-sandbox",
+    "cryptography>=42",
+    "pyyaml>=6",
+]
+
+[project.scripts]
+aegis-audit = "aegis.audit_cli:main"
+
+[tool.uv.sources]
+sentinel-sandbox = { path = "vendor/sentinel-sandbox" }
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["aegis"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

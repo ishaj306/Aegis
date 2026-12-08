@@ -3,76 +3,36 @@ import time
 
 import pytest
 
-from aegis.policy import PolicyError, parse_policy
-from aegis.vault import iter_records
+from aegis.policy import PolicyError, PolicyStore, parse
+
+from .conftest import ROOT
 
 
-@pytest.mark.parametrize("agent_id,tool,args", [
-    ("finance-agent", "finance.report.read", {"report": "q3-financials"}),
-    ("hr-agent", "hr.employee.read", {"employee_id": "emp-1001"}),
-    ("it-ops-agent", "db.query", {"database": "ops-metrics", "sql": "select 1"}),
-    ("sales-agent", "crm.deal.read", {"deal_id": "deal-77"}),
-    ("support-agent", "ticket.read", {"ticket_id": "TCK-501"}),
-])
-def test_each_agent_allowed_own_tool(agent, agent_id, tool, args):
-    out = agent(agent_id)(tool, **args)
-    assert out["decision"] in ("ALLOW", "ALLOW_WITH_MONITORING"), out
+def test_shipped_policy_parses(policy):
+    assert set(policy.agents) == {"finance", "hr", "cloudops", "secinv", "support"}
+    assert policy.rule("delete_audit_event").when_tainted == "BLOCK"
 
 
-@pytest.mark.parametrize("agent_id,tool,args", [
-    ("finance-agent", "hr.payroll.read", {"employee_id": "emp-1001"}),
-    ("hr-agent", "shell.exec", {"command": "ls"}),
-    ("it-ops-agent", "finance.report.read", {"report": "q3-financials"}),
-    ("sales-agent", "iam.grant", {"principal": "x", "role": "role:admin"}),
-    ("support-agent", "crm.deal.update", {"deal_id": "deal-1"}),
-])
-def test_each_agent_denied_foreign_tool(agent, agent_id, tool, args):
-    out = agent(agent_id)(tool, **args)
-    assert out["decision"] == "BLOCK" and "TOOL_NOT_PERMITTED" in out["reason_codes"]
-
-
-def test_resource_out_of_scope(agent):
-    out = agent("hr-agent")("docs.read", path="docs://finance/q3-financials")
-    assert out["decision"] == "BLOCK" and out["reason_codes"] == ["RESOURCE_OUT_OF_SCOPE"]
-
-
-def test_iam_admin_role_out_of_scope(agent):
-    out = agent("it-ops-agent")("iam.grant", principal="bob", role="role:admin")
-    assert out["decision"] == "BLOCK" and "RESOURCE_OUT_OF_SCOPE" in out["reason_codes"]
-
-
-def test_unknown_agent_and_tool(agent):
-    assert agent("ghost-agent")("docs.read", path="x")["decision"] == "BLOCK"
-    assert agent("finance-agent")("nuke.everything")["decision"] == "BLOCK"
-
-
-def test_invalid_policy_rejected():
+def test_invalid_decision_rejected():
+    text = (ROOT / "config" / "policy.yaml").read_text(encoding="utf-8")
     with pytest.raises(PolicyError):
-        parse_policy("agents: []")
-    with pytest.raises(PolicyError):
-        parse_policy("agents: {a: {tools: [1, 2]}}")
-    with pytest.raises(PolicyError):
-        parse_policy("agents: {a: {tools: [x]}: bad yaml")
+        parse(text.replace("Internal: MONITOR", "Internal: SOMETIMES", 1))
 
 
-def _bump(path, text):
-    path.write_text(text, encoding="utf-8")
-    st = path.stat()
-    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+def test_hot_reload_and_rejection_keeps_last_good(tmp_path):
+    good = (ROOT / "config" / "policy.yaml").read_text(encoding="utf-8")
+    p = tmp_path / "policy.yaml"
+    p.write_text(good, encoding="utf-8")
+    events = []
+    store = PolicyStore(p, on_reload=events.append)
+    v1 = store.current().version
 
+    p.write_text(good.replace("Internal: MONITOR", "Internal: BLOCK", 1), encoding="utf-8")
+    os.utime(p, (time.time() + 5, time.time() + 5))
+    v2 = store.current().version
+    assert v2 != v1 and store.current().cross_domain_read["Internal"] == "BLOCK"
 
-def test_hot_reload_and_keep_last_good(broker, agent, settings):
-    call = agent("finance-agent")
-    assert call("finance.report.read", report="q3-financials")["decision"] == "ALLOW"
-    text = settings.policy_path.read_text(encoding="utf-8")
-    # revoke finance.report.read without restart
-    _bump(settings.policy_path, text.replace("finance.report.read, ", ""))
-    out = call("finance.report.read", report="q3-financials")
-    assert out["decision"] == "BLOCK" and "TOOL_NOT_PERMITTED" in out["reason_codes"]
-    # invalid file -> last good version kept
-    _bump(settings.policy_path, "agents: : : broken")
-    out = call("finance.report.read", report="q3-financials")
-    assert out["decision"] == "BLOCK"
-    assert call("docs.read", path="docs://finance/q3-financials")["decision"] == "ALLOW"
-    reloads = [r for r in iter_records(settings.audit_path) if r["event_type"] == "policy_reload"]
-    assert [r["status"] for r in reloads] == ["ok", "ok", "rejected"]
+    p.write_text("agents: [not, a, map", encoding="utf-8")
+    os.utime(p, (time.time() + 10, time.time() + 10))
+    assert store.current().version == v2  # rejected: last good stays in force
+    assert any(e.get("status") != "ok" for e in events)

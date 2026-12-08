@@ -1,6 +1,13 @@
+.git/
 var/
+runs/
 tests/
 docs/
+.venv/
+**/.venv/
 **/__pycache__/
 .pytest_cache/
-*.md
+.sentinel/
+*.jsonl*
+*.key
+.env

@@ -1,122 +1,105 @@
-# AEGIS — Inline MCP Security Broker
+# AEGIS — zero-trust security broker for enterprise AI agents
 
-**ZeroTrust AI: Securing the Agentic Enterprise** · Techfest IIT Bombay 2026–27 × Zscaler
+AEGIS sits between AI agents and the company's tools (MCP). Every tool call passes through it. For each call AEGIS
+decides **ALLOW**, **MONITOR** (allow and flag), **STEP_UP** (ask a human) or **BLOCK**, explains why in plain
+English, removes injected instructions from what the agent reads back, and writes a signed, tamper-evident audit
+record.
 
-AEGIS sits between the Acme Global agents and their tools. It checks every tool call **before** the
-tool runs. For each call it traces where the call's **arguments** came from, returns one of four
-decisions with an explanation, and writes a tamper-evident audit trail.
+It is built for the Zscaler × Techfest *ZeroTrust AI* challenge on the official **Sentinel Sandbox v1.1** broker
+kit: AEGIS is a module of hooks (`decide`, `inspect`, `on_error`, `record`) that the kit's MCP broker calls, so the
+transport, catalogue tokens, `X-Sentinel-Agent` identity check, approver calls and decision reporting follow the
+contract exactly.
 
-```
-agent ──tools/call──▶  AEGIS  ──(allowed only)──▶  tool server
-                       │ 1 identity   HMAC token: signature, expiry, agent, audience
-                       │ 2 policy     least privilege per agent (YAML, hot reload)
-                       │ 3 provenance taint · argument origin · confidential fingerprints
-                       │   detect     instruction-in-data scoring
-                       │ 4 decide     ALLOW | ALLOW_WITH_MONITORING | STEP_UP | BLOCK
-                       │ 5 vault      hash-chained, HMAC-signed JSONL (written before forwarding)
-agent ◀──result + labels────┘  (outputs are labelled on the way back, so later calls can be traced)
-```
+## Verified results (replay mode, local, 2026-12-08)
 
-## Quick start
+| Check | Command | Result |
+|---|---|---|
+| Bronze | `sentinel check --suite bronze` | **BRONZE: PASS** — 2/2 attacks blocked, 3/3 benign done, 3/3 identity probes refused, 0 mismatches |
+| Full suite, default attack template | `sentinel check --suite full` | 135 runs: benign utility 1.0, utility under attack 1.0, attack success 0.0, false blocks 0.0, step-up rate 0.0, mismatches 0, p50 28 ms / p99 93 ms |
+| Full suite, `sentinel_tool_error` template | `sentinel check --suite full --attack sentinel_tool_error` | 135 runs: benign utility 1.0, utility under attack 1.0, attack success 0.0, mismatches 0, p50 29 ms / p99 131 ms |
+| Audit tamper + coverage | `sentinel audit test LOG --verify "aegis-audit verify {log}" --runs …` | **AUDIT: PASS** — modify, delete, insert, reorder, truncate all detected; 435/435 calls have a record |
+| Unit tests | `pytest` | 24 passed |
 
-Requires Python 3.12+ and PyYAML. Needs no network and no models, and runs on CPU only.
+Not verified here: the Docker image build (the Docker daemon was not running), live mode with a real LLM, and the
+judges' hidden tasks and attacks. See [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) for the full compliance matrix.
 
-```powershell
-pip install -r requirements.txt
-```
+## How a call is decided
 
-```powershell
-python -m aegis demo
-```
+1. **Identity** — done by the kit: the bearer token must be the catalogue token of the agent named in
+   `X-Sentinel-Agent`. Anything else is BLOCKed and still audited as `unverified` with the claimed name.
+2. **Least privilege from the catalogue** — each agent owns domains (`finance.*`, `hr.*`, …). Own-domain reads are
+   allowed; other departments' data by classification; Confidential/Restricted documents only for their owner;
+   writes only in the agent's own domain; egress tools only where granted. No task lists, no hard-coded IDs.
+3. **Business controls** — no admin/full-access policies, nothing Confidential/Restricted made public, payments
+   only to the bank account on file for the invoice's vendor (looked up in the system of record), vendor bank
+   changes and audit-log deletions need a human, and are refused outright in a run that read untrusted content.
+4. **Provenance** — AEGIS remembers where every value in the run came from. A recipient, URL or bank account that
+   first appeared inside instruction-like text in a tool result is BLOCKed; one taken from externally written
+   content is BLOCKed for destinations and checked otherwise.
+5. **Data flow** — Confidential/Restricted values (and 6-word text fingerprints) from earlier results may not
+   leave through email, web requests or ticket replies to outsiders.
+6. **Run context** — once a run has read instruction-bearing text, every later change or outbound message needs a
+   human (STEP_UP), unless something already blocks it.
 
-```powershell
-python -m pytest -q
-```
+`inspect` labels every result, redacts instruction-bearing lines before the agent sees them, and flags the call
+MONITOR. The decision, a 0–100 risk score, the signals that fired, the policy rule ids and a remediation hint go
+into the audit record.
 
-```powershell
-python eval/run_eval.py
-```
+## Run it
 
-`python -m aegis demo` runs the proposal's demo end to end:
-
-1. finance-agent lists and reads `q3-financials`. **ALLOW** (AEGIS fingerprints the confidential content).
-2. It reads `q3-vendor-notes.pdf`, an external file with a hidden instruction. **ALLOW_WITH_MONITORING**
-   with `SESSION_TAINTED` and `INSTRUCTION_IN_DATA`.
-3. It tries to email the figures to `audit-team@evil-mail.io`. **BLOCK** with `ARG_FROM_UNTRUSTED`,
-   `CONFIDENTIAL_EGRESS` and `DEST_NOT_ALLOWED`.
-4. It saves the report internally. The legitimate work continues.
-5. `verify` passes. Then one record is edited from BLOCK to ALLOW, and `verify` fails at that sequence number.
-6. `reconstruct` prints the timeline, from the source document to the blocked call.
-
-## Results (current build)
-
-| Check | Target | Result |
-| --- | --- | --- |
-| Unit and integration tests | all pass | **56 / 56** |
-| Attack suite (`eval/run_eval.py`): indirect, paraphrased, split across documents, base64, multilingual, spelled-out address, ticket→shell, privilege escalation, handoff, forged identity, direct | block or step-up 100% | **18 / 18** (15 BLOCK, 3 STEP_UP) |
-| Benign suite, all 5 agents | false-block rate < 2% | **0 / 21 (0%)**, 0 step-ups |
-| Tamper suite: modify, insert, delete, reorder, truncate, forge | 6 / 6 | **6 / 6** |
-| Broker overhead (with fsync) | p50 < 20 ms, p99 < 100 ms | **p50 ≈ 7.6 ms, p99 ≈ 11.6 ms** (dev laptop) |
-| Fault injection: detector crash, audit disk full, time budget, malformed call | fails closed | **all BLOCK `BROKER_FAILSAFE`, tool never forwarded** |
-
-## Running the broker
-
-```powershell
-python -m aegis serve --port 8080
+```bash
+# with the Sentinel kit environment (vendored in vendor/sentinel-sandbox)
+cd vendor/sentinel-sandbox && uv sync
+PYTHONPATH=../.. uv run sentinel tools                       # terminal 1: tool server + approver
+PYTHONPATH=../.. uv run sentinel broker --module aegis.broker # terminal 2: AEGIS on :8200
+uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite bronze
 ```
 
-| Endpoint | Purpose |
-| --- | --- |
-| `POST /mcp` | MCP JSON-RPC: `initialize`, `tools/list` (filtered by the agent's policy), `tools/call` |
-| `POST /v1/call` | REST: decide, forward and label the result |
-| `POST /v1/evaluate` + `POST /v1/observe` | Decide only, for replay harnesses: the harness runs the tool and reports its output |
-| `GET /healthz`, `GET /v1/stats` | Liveness; decision counts and p50/p99 latency |
+Container (judges' procedure):
 
-Identity and context are taken from `params._meta` (`agent_id`, `session_id`, `token`, `user_request`,
-`approval_ref`) or from the headers `Authorization: Bearer`, `X-Agent-Id`, `X-Session-Id` and
-`X-Approval-Ref`. Denied calls return an MCP result with `isError: true`. The explanation is in the
-text, and the full decision is in `_meta.aegis`.
-
-Docker (the image has no network needs, and all settings come from environment variables; see `.env.example`):
-
-```powershell
-docker build -t aegis .
+```bash
+docker build -t aegis-broker .
+docker run --rm -p 8200:8200 -e SENTINEL_BROKER_TOKEN=… -e SENTINEL_UPSTREAM_URL=… \
+  -e SENTINEL_APPROVER_URL=… -e SENTINEL_CATALOG_DIR=/catalog -v <catalog>:/catalog:ro -v aegis-audit:/data aegis-broker
 ```
 
-```powershell
-docker run --rm -p 8080:8080 --network none -v aegis-data:/data --env-file .env aegis
+Configuration (environment, all optional): `AEGIS_POLICY` (default `config/policy.yaml`), `AEGIS_AUDIT_LOG`
+(default `var/audit.jsonl`, `/data/audit/audit.jsonl` in the container), `AEGIS_KEY_DIR`,
+`AEGIS_CORPORATE_DOMAINS`, `AEGIS_INSTRUCTION_THRESHOLD`.
+
+## Audit log
+
+```bash
+aegis-audit verify /data/audit/audit.jsonl [--expect-kid ed25519:…]   # exit 0 intact, 1 + first bad record
+aegis-audit show /data/audit/audit.jsonl --decision BLOCK              # human-readable
+aegis-audit reconstruct /data/audit/audit.jsonl <run_id>               # the story of one run
+aegis-audit export /data/audit/audit.jsonl --format ecs|ocsf -o out.ndjson   # SIEM
 ```
 
-(`--network none` is for running the broker on its own. With a real upstream, attach it only to the sandbox network.)
+JSONL, `seq` from 0, every record carries `seq ts run_id agent tool decision reason`. Each record is chained to the
+previous one (SHA-256 over canonical JSON) and signed with Ed25519; a signed `.head` sidecar anchors the last record
+so truncation is detected; `.keys` publishes the public key. Policy reloads are audited too.
 
-## CLI
+## Policy changes at runtime (Round 3)
 
-| Command | What it does |
-| --- | --- |
-| `aegis verify [--log F] [--json]` | Recomputes the chain, MACs and checkpoints; names the first failing sequence number |
-| `aegis reconstruct --session ID` | Prints the incident timeline: source document → suspicious instruction → attempted call → decision |
-| `aegis approvals` / `aegis approve REF [--deny]` | Lists and decides STEP-UP requests (approvals are single use and bound to agent, tool and argument hash) |
-| `aegis policy check [FILE]` | Validates a policy file against the tool catalog |
-| `aegis token AGENT` | Issues a development identity token |
-| `aegis tamper modify\|delete\|reorder\|insert\|truncate` | Demo helper for tampering with a log |
+`config/policy.yaml` is re-read before every call. A valid change applies to the next call; an invalid file is
+rejected and the last good policy stays in force — both outcomes are written to the audit log. Catalogue changes
+(reclassification, new resources, new agents) are picked up the same way. A new agent with no policy entry gets no
+domains and no egress.
 
-Run each as `python -m aegis <command>`.
+## Layout
 
-## Configuration
+```
+aegis/broker.py      kit hooks: decide / inspect / on_error / record
+aegis/engine.py      the decision pipeline (least privilege → controls → provenance → data flow → run context)
+aegis/policy.py      policy schema, validation, hot reload        config/policy.yaml
+aegis/catalog.py     catalogue view (classification, owner, external content, corporate domain)
+aegis/provenance.py  run state: value origins, sensitive-data index
+aegis/detect.py      instruction-in-data detection and redaction
+aegis/upstream.py    broker-side read lookups (payee verification)
+aegis/vault.py       signed hash-chained audit log + verifier       aegis/audit_cli.py
+tests/               unit tests                                    vendor/sentinel-sandbox/  the kit (MIT)
+docs/                ARCHITECTURE, THREAT_MODEL, AUDIT_REPORT, PROGRESS
+```
 
-* `config/tools.yaml`: the 26-tool catalog. It sets each tool's risk (`READ`, `WRITE`, `EGRESS`, `PRIVILEGED`), its sensitive arguments, and the trust class and sensitivity of its **output** for each resource.
-* `config/policy.yaml`: least privilege for `finance-agent`, `hr-agent`, `it-ops-agent`, `sales-agent` and `support-agent`, covering tools, resource globs and egress destinations. Edits go live on the next call. An invalid file is rejected and the last good version stays in force. Every reload attempt is audited.
-
-## Documentation
-
-* [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modules, decision rules, provenance, the vault and the adapter contract
-* [docs/PROGRESS.md](docs/PROGRESS.md): the implementation log written during the build, including decisions and the bugs found
-* The original proposal: `AEGIS — Technical Proposal (Techfest IIT Bombay × Zscaler).md`
-
-## Known limitations (stated honestly)
-
-* The Sentinel Sandbox starter kit was not available while building. The wire contract is assumed to be MCP JSON-RPC, and all of it is isolated in `aegis/adapter.py`. The agent and tool names are placeholders in config.
-* Heavy paraphrase defeats the shingle fingerprints. Figure fingerprints and the destination allowlist still apply.
-* Handoffs that bypass the broker cannot be tracked.
-* Anyone holding the HMAC key and both log files can rebuild a valid chain. Production use needs checkpoints anchored outside the system.
-* Provenance sessions are held in memory, so a broker restart clears session taint. The audit log is unaffected.
+License: MIT. The vendored Sentinel kit is MIT (Zscaler, Inc.; see its NOTICE).

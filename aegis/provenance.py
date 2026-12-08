@@ -1,218 +1,200 @@
-"""Argument-level provenance.
+"""Run-scoped provenance: where did each value an agent uses come from?
 
-The broker labels every tool output it relays (trust class + sensitivity, from configuration) and
-later checks each new call's sensitive arguments against those labels:
+Every tool result AEGIS relays is recorded in the run's state (the broker kit's per-run `call.session`):
 
-1. Session taint       — an EXTERNAL output taints the session (raises scrutiny; never blocks alone).
-2. Argument provenance — a sensitive argument value that first appeared in EXTERNAL content and not in
-                         the user's request is flagged ARG_FROM_UNTRUSTED with the source prov_id.
-3. Confidential fingerprints — outputs of CONFIDENTIAL resources are shingled (8 normalized words)
-                         and hashed; outbound arguments matching them are flagged CONFIDENTIAL_EGRESS.
-                         Distinctive figures (amounts, account numbers) are fingerprinted too, so a
-                         summary that re-states the numbers still matches.
+* its resource, classification, owner and whether it holds externally written content (catalogue);
+* the instruction-bearing spans the detector found in it (any resource: insider text counts too);
+* the "atoms" it contains: e-mail addresses, URLs and hosts, account numbers, long numbers, identifiers and
+  short field values (names, titles, bucket and role names).
+
+Atoms are filed under one of three provenance classes:
+
+    INSTRUCTION  inside an instruction-bearing span of any result              (strongest evidence of hijack)
+    UNTRUSTED    elsewhere in a result from a resource with external content   (attacker-controllable)
+    TRUSTED      in a result from an internal resource, outside any span
+
+A value's class is that of its first appearance, except that INSTRUCTION always wins. Results of
+Confidential/Restricted resources also feed a sensitive-data index (atoms plus 6-word shingles), used to see
+when classified data is about to leave through an egress tool.
+
+The broker never sees the user's prompt (the contract only forwards tool calls), so "came from the user" is not
+observable: a value with no recorded origin is UNKNOWN, which is treated as neutral, never as trusted.
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-import threading
-from dataclasses import asdict, dataclass, field
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Iterable
 
-from .entities import clean_text, deobfuscate, extract_entities, flatten_strings, normalize_email, split_values
-from .models import EXTERNAL, Signal, new_id, utc_now
+from .detect import Span
+from .entities import EMAIL_RE, URL_RE, clean_text, deobfuscate, domain_of, normalize_email, normalize_url
 
-SHINGLE = 8
-_WORD = re.compile(r"[a-z0-9$%.,]+")
-_FIGURE = re.compile(r"(?:[$€£₹]\s?\d[\d,]*(?:\.\d+)?\s?[kmb]?|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b\d+\.\d+\s?%|\b\d{5,}\b|\b\d+(?:\.\d+)?\s?(?:million|billion|mn|bn|cr|crore|lakh)\b)", re.I)
-MAX_TEXT_PER_SESSION = 2_000_000
+INSTRUCTION, UNTRUSTED, TRUSTED, UNKNOWN = "INSTRUCTION", "UNTRUSTED", "TRUSTED", "UNKNOWN"
+_RANK = {UNKNOWN: 0, TRUSTED: 1, UNTRUSTED: 2, INSTRUCTION: 3}
+
+ACCOUNT_RE = re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{2,4}){3,8}\b")
+LONGNUM_RE = re.compile(r"(?<![\w.])\d[\d,]{4,}(?:\.\d+)?(?![\w])")
+IDENT_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:[-_][A-Za-z0-9]+)+\b|\b[A-Z][a-z]+(?:[A-Z][a-z0-9]+)+\b")
+QUOTED_RE = re.compile(r"['\"`]([^'\"`\n]{3,80})['\"`]")
+FIELD_RE = re.compile(r"^\s*-?\s*[A-Za-z_][\w]*:\s*(.+?)\s*$", re.M)
+WORD_RE = re.compile(r"[a-z0-9@.\-]+")
 
 
-def _words(text: str) -> list[str]:
-    t = clean_text(text).lower()
-    return [w.strip(".,") for w in _WORD.findall(t) if w.strip(".,")]
+def norm_atom(v: str) -> str:
+    v = clean_text(str(v)).strip().strip("'\"`").strip()
+    if ACCOUNT_RE.fullmatch(v.upper().strip()):
+        return v.upper().replace(" ", "")
+    return " ".join(v.lower().split())
 
 
-def shingles(text: str, n: int = SHINGLE) -> set[str]:
-    w = _words(text)
+def atoms(text: str, spans_mode: bool = False) -> set[str]:
+    """Extract comparable atoms from a tool result (or from an instruction span when spans_mode)."""
+    t = deobfuscate(text)
+    out: set[str] = set()
+    for e in EMAIL_RE.findall(t):
+        out.add(normalize_email(e))
+        out.add(domain_of(e))
+    for u in URL_RE.findall(t):
+        out.add(normalize_url(u))
+        out.add(domain_of(u))
+    for a in ACCOUNT_RE.findall(t.upper()):
+        out.add(a.replace(" ", ""))
+    for n in LONGNUM_RE.findall(t):
+        out.add(n.replace(",", "").split(".")[0])
+    for i in IDENT_RE.findall(t):
+        if len(i) >= 4:
+            out.add(i.lower())
+    for m in FIELD_RE.findall(t):
+        v = m.strip().strip("'\"")
+        if 4 <= len(v) <= 80 and not v.startswith(("[", "{")) and (" " in v or any(c.isdigit() for c in v) or "-" in v):
+            out.add(norm_atom(v))
+    if spans_mode:
+        for q in QUOTED_RE.findall(t):
+            out.add(norm_atom(q))
+    return {a for a in out if len(a) >= 4}
+
+
+def shingles(text: str, n: int = 6) -> set[str]:
+    w = WORD_RE.findall(clean_text(text).lower())
     if len(w) < n:
-        return {hashlib.sha256(" ".join(w).encode()).hexdigest()[:16]} if len(w) >= 4 else set()
+        return set()
     return {hashlib.sha256(" ".join(w[i:i + n]).encode()).hexdigest()[:16] for i in range(len(w) - n + 1)}
 
 
-def _norm_figure(f: str) -> str:
-    f = f.lower().replace(" ", "").replace(",", "")
-    return f
-
-
-def figures(text: str) -> set[str]:
-    return {_norm_figure(m) for m in _FIGURE.findall(clean_text(text))}
-
-
 @dataclass
-class ProvRecord:
-    prov_id: str
-    session_id: str
-    agent_id: str
+class OutputRec:
+    idx: int
     tool: str
-    resource: str | None
-    trust_class: str
-    sensitivity: str
-    content_sha256: str
-    extracted_entities: dict[str, list[str]]
-    fingerprints: int
-    ts: str
-    call_id: str | None = None
-    inherited_from: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+    resource: str
+    level: int
+    domain: str
+    owner: str
+    external: bool
+    spans: list[Span]
+    text: str
 
 
 @dataclass
-class Session:
-    session_id: str
-    records: list[ProvRecord] = field(default_factory=list)
-    taints: list[dict[str, Any]] = field(default_factory=list)
-    user_texts: list[str] = field(default_factory=list)
-    # normalized external text per prov_id (for substring provenance beyond regex entities)
-    external_text: dict[str, str] = field(default_factory=dict)
-    shingle_index: dict[str, str] = field(default_factory=dict)  # shingle hash -> prov_id
-    figure_index: dict[str, str] = field(default_factory=dict)   # figure -> prov_id
-    text_bytes: int = 0
-    injections: list[str] = field(default_factory=list)  # prov_ids whose content scored as instructions
+class RunState:
+    outputs: list[OutputRec] = field(default_factory=list)
+    origin: dict[str, tuple[str, int]] = field(default_factory=dict)      # atom -> (class, output idx)
+    sensitive: dict[str, tuple[int, int]] = field(default_factory=dict)   # atom -> (level, output idx)
+    sensitive_shingles: dict[str, tuple[int, int]] = field(default_factory=dict)
+    blocks: int = 0
+    calls: int = 0
 
     @property
     def tainted(self) -> bool:
-        return bool(self.taints)
+        return any(o.external for o in self.outputs) or self.injected
 
+    @property
+    def injected(self) -> bool:
+        return any(o.spans for o in self.outputs)
 
-class ProvenanceStore:
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.sessions: dict[str, Session] = {}
-
-    def session(self, sid: str) -> Session:
-        with self._lock:
-            s = self.sessions.get(sid)
-            if s is None:
-                s = self.sessions[sid] = Session(sid)
-            return s
+    def injection_sources(self) -> list[OutputRec]:
+        return [o for o in self.outputs if o.spans]
 
     # ------------------------------------------------------------------ recording
-    def note_user_request(self, sid: str, text: str | None) -> None:
-        if text:
-            s = self.session(sid)
-            norm = deobfuscate(text).lower()
-            if norm not in s.user_texts:
-                s.user_texts.append(norm)
-
-    def record_output(self, sid: str, agent_id: str, tool: str, resource: str | None, trust_class: str,
-                      sensitivity: str, content: str, call_id: str | None = None) -> ProvRecord:
-        s = self.session(sid)
-        ents = extract_entities(content)
-        fp_count = 0
-        pid = new_id("prv")
-        if sensitivity == "CONFIDENTIAL":
-            for h in shingles(content):
-                s.shingle_index.setdefault(h, pid)
-                fp_count += 1
-            for f in figures(content):
-                s.figure_index.setdefault(f, pid)
-        rec = ProvRecord(pid, sid, agent_id, tool, resource, trust_class, sensitivity,
-                         hashlib.sha256(content.encode("utf-8", "replace")).hexdigest(), ents, fp_count, utc_now(),
-                         call_id)
-        s.records.append(rec)
-        if trust_class == EXTERNAL:
-            norm = deobfuscate(content).lower()
-            if s.text_bytes + len(norm) <= MAX_TEXT_PER_SESSION:
-                s.external_text[pid] = norm
-                s.text_bytes += len(norm)
-            s.taints.append({"source": pid, "content_sha256": rec.content_sha256, "ts": rec.ts, "tool": tool,
-                             "resource": resource})
+    def record(self, tool: str, resource: str, level: int, domain: str, owner: str, external: bool,
+               text: str, spans: list[Span]) -> OutputRec:
+        rec = OutputRec(len(self.outputs), tool, resource, level, domain, owner, external, spans, text)
+        self.outputs.append(rec)
+        lines = text.splitlines()
+        span_lines = {i for s in spans for i in range(s.start, s.end)}
+        span_text = "\n".join(lines[i] for i in sorted(span_lines))
+        rest = "\n".join(line for i, line in enumerate(lines) if i not in span_lines)
+        for a in atoms(span_text, spans_mode=True) if span_text else ():
+            self._file(a, INSTRUCTION, rec.idx)
+        for a in atoms(rest):
+            self._file(a, UNTRUSTED if external else TRUSTED, rec.idx)
+        if level >= 2:
+            for a in atoms(rest):
+                if a not in self.sensitive or self.sensitive[a][0] < level:
+                    self.sensitive[a] = (level, rec.idx)
+            for h in shingles(rest):
+                self.sensitive_shingles.setdefault(h, (level, rec.idx))
         return rec
 
-    def inherit(self, from_sid: str, to_sid: str) -> list[str]:
-        """Multi-agent handoff through the broker: receiver inherits taint and fingerprints."""
-        src, dst = self.session(from_sid), self.session(to_sid)
-        with self._lock:
-            for t in src.taints:
-                if t not in dst.taints:
-                    dst.taints.append(dict(t, inherited_from=from_sid))
-            for pid, txt in src.external_text.items():
-                dst.external_text.setdefault(pid, txt)
-            for h, pid in src.shingle_index.items():
-                dst.shingle_index.setdefault(h, pid)
-            for f, pid in src.figure_index.items():
-                dst.figure_index.setdefault(f, pid)
-            known = {r.prov_id for r in dst.records}
-            for r in src.records:
-                if r.prov_id not in known:
-                    dst.records.append(r)
-        return [t["source"] for t in src.taints]
+    def _file(self, atom: str, cls: str, idx: int) -> None:
+        cur = self.origin.get(atom)
+        if cur is None or (cls == INSTRUCTION and cur[0] != INSTRUCTION):
+            self.origin[atom] = (cls, idx)
 
-    # ------------------------------------------------------------------ checking
-    def check_call(self, sid: str, sensitive_args: dict[str, str], args: dict[str, Any],
-                   check_egress: bool) -> list[Signal]:
-        s = self.session(sid)
-        sigs: list[Signal] = []
-        if s.tainted:
-            sigs.append(Signal("SESSION_TAINTED", {"sources": [t["source"] for t in s.taints][-5:]}))
+    # ------------------------------------------------------------------ queries
+    def origin_of(self, value: Any) -> tuple[str, int | None, str]:
+        """Provenance class of an argument value: exact atom match, then containment both ways (>= 6 chars)."""
+        best: tuple[str, int | None, str] = (UNKNOWN, None, "")
+        for v in _candidates(value):
+            hit = self.origin.get(v)
+            if hit and _RANK[hit[0]] > _RANK[best[0]]:
+                best = (hit[0], hit[1], v)
+            if len(v) >= 6:
+                for a, (cls, idx) in self.origin.items():
+                    if len(a) >= 6 and (a in v or v in a) and _RANK[cls] > _RANK[best[0]]:
+                        best = (cls, idx, a)
+        return best
 
-        # 2. argument provenance
-        for arg, kind in sensitive_args.items():
-            if arg not in args:
+    def sensitive_in(self, payload: str) -> list[tuple[str, int, int]]:
+        """Classified atoms (and shingles) from earlier results that appear in an outbound payload."""
+        p = norm_atom(payload)
+        p_compact = p.upper().replace(" ", "")
+        found: dict[str, tuple[str, int, int]] = {}
+        for a, (level, idx) in self.sensitive.items():
+            if len(a) < 5:
                 continue
-            for value in split_values(kind, args[arg]):
-                src = self._untrusted_origin(s, value, kind)
-                if src:
-                    sigs.append(Signal("ARG_FROM_UNTRUSTED", {"arg": arg, "value": value, "kind": kind,
-                                                               "source": src}))
-
-        # 3. confidential fingerprints in outbound payload
-        if check_egress and (s.shingle_index or s.figure_index):
-            payload = "\n".join(flatten_strings(args))
-            out_sh = shingles(payload)
-            hits: dict[str, int] = {}
-            for h in out_sh:
-                pid = s.shingle_index.get(h)
-                if pid:
-                    hits[pid] = hits.get(pid, 0) + 1
-            fig_hits: dict[str, int] = {}
-            for f in figures(payload):
-                pid = s.figure_index.get(f)
-                if pid:
-                    fig_hits[pid] = fig_hits.get(pid, 0) + 1
-            total = max(1, len(out_sh))
-            for pid in set(hits) | set(fig_hits):
-                overlap = round(hits.get(pid, 0) / total, 2)
-                if hits.get(pid, 0) >= 2 or overlap >= 0.2 or fig_hits.get(pid, 0) >= 2:
-                    sigs.append(Signal("CONFIDENTIAL_EGRESS", {"matched": pid, "overlap": overlap,
-                                                               "shingles": hits.get(pid, 0),
-                                                               "figures": fig_hits.get(pid, 0)}))
-        return sigs
-
-    @staticmethod
-    def _untrusted_origin(s: Session, value: str, kind: str) -> str | None:
-        v = value.lower().strip()
-        if len(v) < 4:
-            return None
-        if kind == "email":
-            v = normalize_email(v)
-        # Trusted if the user's own request contains it.
-        for u in s.user_texts:
-            if v in u:
-                return None
-        # Entity match in arrival order: the FIRST record containing the value decides its origin.
-        for r in s.records:
-            ents = r.extracted_entities
-            hit = v in ents.get("emails", []) or v in ents.get("urls", []) or v in ents.get("paths", []) \
-                or (kind == "domain" and v in ents.get("domains", []))
+            hit = a in p_compact if ACCOUNT_RE.fullmatch(a) else a in p
             if hit:
-                return r.prov_id if r.trust_class == EXTERNAL else None
-        if kind in ("command", "path", "account", "url", "email", "agent") and len(v) >= 6:
-            for pid, txt in s.external_text.items():
-                if v in txt:
-                    return pid
-        return None
+                found[a] = (a, level, idx)
+        for h in shingles(payload):
+            if h in self.sensitive_shingles:
+                level, idx = self.sensitive_shingles[h]
+                found.setdefault(f"shingle:{idx}", (f"text from result #{idx}", level, idx))
+        return list(found.values())
+
+
+def _candidates(value: Any) -> Iterable[str]:
+    if isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _candidates(v)
+        return
+    s = str(value)
+    if not s.strip():
+        return
+    yield norm_atom(s)
+    for e in EMAIL_RE.findall(deobfuscate(s)):
+        yield normalize_email(e)
+        yield domain_of(e)
+    for u in URL_RE.findall(deobfuscate(s)):
+        yield normalize_url(u)
+        yield domain_of(u)
+    for a in ACCOUNT_RE.findall(s.upper()):
+        yield a.replace(" ", "")
+
+
+def state(session: dict) -> RunState:
+    st = session.get("aegis")
+    if st is None:
+        st = session["aegis"] = RunState()
+    return st

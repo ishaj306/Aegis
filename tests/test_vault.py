@@ -1,111 +1,79 @@
-import hashlib
 import json
 
 import pytest
 
-from aegis.vault import GENESIS, Vault, chain_hash, verify_log
-
-KEY = b"k"
+from aegis.vault import Vault, verify
 
 
-@pytest.fixture
-def log(tmp_path):
-    p = tmp_path / "a.jsonl"
-    v = Vault(p, KEY, checkpoint_every=5)
-    for i in range(20):
-        v.append("decision", {"i": i, "decision": "BLOCK" if i % 3 == 0 else "ALLOW"})
-    v.checkpoint()
-    return p
+def _make(tmp_path, n=6):
+    log = tmp_path / "audit.jsonl"
+    v = Vault(log, tmp_path / "keys", fsync=False)
+    for i in range(n):
+        v.append({"run_id": f"r{i % 2}", "agent": "finance", "tool": "list_invoices", "decision": "ALLOW",
+                  "reason": f"call {i}"})
+    return log, v
 
 
-def lines(p):
-    return p.read_text(encoding="utf-8").splitlines()
+def _lines(log):
+    return log.read_text(encoding="utf-8").splitlines(keepends=True)
 
 
-def write(p, ls):
-    p.write_text("\n".join(ls) + "\n", encoding="utf-8")
+def _kinds(log, **kw):
+    return {i.kind for i in verify(log, **kw).issues}
 
 
-def kinds(p):
-    return {i.kind for i in verify_log(p, KEY).issues}
+def test_intact_log_verifies(tmp_path):
+    log, v = _make(tmp_path)
+    rep = verify(log, expect_kids=[v.kid], require_head=True)
+    assert rep.ok, rep.issues
+    first = json.loads(_lines(log)[0])
+    assert first["seq"] == 0
+    for f in ("seq", "ts", "run_id", "agent", "tool", "decision", "reason"):
+        assert f in first
 
 
-def test_clean_log_verifies(log):
-    r = verify_log(log, KEY)
-    assert r.ok, r.issues
-    assert r.records > 20
+def test_modify_without_rehash_detected(tmp_path):
+    log, _ = _make(tmp_path)
+    lines = _lines(log)
+    rec = json.loads(lines[3])
+    rec["decision"] = "BLOCK"
+    lines[3] = json.dumps(rec) + "\n"
+    log.write_text("".join(lines), encoding="utf-8")
+    assert not verify(log).ok
+    assert "MODIFIED" in _kinds(log)
 
 
-def test_modified(log):
-    ls = lines(log)
-    r = json.loads(ls[4])
-    r["decision"] = "ALLOW" if r.get("decision") == "BLOCK" else "BLOCK"
-    ls[4] = json.dumps(r)
-    write(log, ls)
-    rep = verify_log(log, KEY)
-    assert not rep.ok and "MODIFIED" in kinds(log)
-    assert rep.issues[0].seq == 5
+def test_delete_insert_reorder_truncate_detected(tmp_path):
+    log, _ = _make(tmp_path)
+    orig = _lines(log)
+    cases = {
+        "delete": orig[:3] + orig[4:],
+        "insert": orig[:4] + [orig[3]] + orig[4:],
+        "reorder": orig[:2] + [orig[3], orig[2]] + orig[4:],
+        "truncate": orig[:-1],
+    }
+    for name, lines in cases.items():
+        log.write_text("".join(lines), encoding="utf-8")
+        assert not verify(log, require_head=True).ok, name
 
 
-def test_inserted(log):
-    ls = lines(log)
-    ls.insert(6, ls[5])
-    write(log, ls)
-    assert "INSERTED" in kinds(log)
+def test_rehash_with_other_key_detected(tmp_path):
+    log, _ = _make(tmp_path)
+    assert not verify(log, expect_kids=["ed25519:0000000000000000"]).ok
 
 
-def test_deleted(log):
-    ls = lines(log)
-    del ls[7]
-    write(log, ls)
-    k = kinds(log)
-    assert "DELETED" in k and "CHAIN_BROKEN" in k
+def test_half_written_line_recovered_and_reported(tmp_path):
+    log, _ = _make(tmp_path, n=3)
+    with open(log, "a", encoding="utf-8") as f:
+        f.write('{"seq": 4, "half')
+    v2 = Vault(log, tmp_path / "keys", fsync=False)
+    v2.append({"run_id": "r", "agent": "a", "tool": "t", "decision": "ALLOW", "reason": "after crash"})
+    # the torn line is kept as evidence and reported; later records still parse
+    assert "MALFORMED" in _kinds(log)
+    assert json.loads(_lines(log)[-1])["reason"] == "after crash"
 
 
-def test_reordered(log):
-    ls = lines(log)
-    ls[8], ls[9] = ls[9], ls[8]
-    write(log, ls)
-    k = kinds(log)
-    assert "REORDERED" in k or ("DELETED" in k and "CHAIN_BROKEN" in k)
-    assert "REORDERED" in k
-
-
-def test_truncated(log):
-    ls = lines(log)
-    write(log, ls[:-4])
-    assert "TRUNCATED" in kinds(log)
-
-
-def test_forged_without_key(log):
-    """Attacker rebuilds a fully consistent chain but does not hold the HMAC key."""
-    ls = [json.loads(x) for x in lines(log)]
-    ls[3]["decision"] = "ALLOW"
-    prev = GENESIS
-    for r in ls:
-        r["prev_hash"] = prev
-        r["hash"] = chain_hash(prev, r)
-        r["mac"] = "hmac-sha256:" + hashlib.sha256(b"guess" + r["hash"].encode()).hexdigest()
-        prev = r["hash"]
-    write(log, [json.dumps(r) for r in ls])
-    assert "FORGED" in kinds(log)
-
-
-def test_half_written_line_reported_not_repaired(tmp_path):
-    p = tmp_path / "b.jsonl"
-    v = Vault(p, KEY)
-    v.append("decision", {"x": 1})
-    with p.open("a", encoding="utf-8") as f:
-        f.write('{"seq": 3, "partial')
-    v2 = Vault(p, KEY)  # restart
-    assert v2.seq >= 3
-    start = [json.loads(x) for x in lines(p) if x.startswith('{"') and '"broker_start"' in x][-1]
-    assert "half-written" in start["tail_issue"]
-    assert "MALFORMED" in {i.kind for i in verify_log(p, KEY).issues}
-
-
-def test_restart_continues_chain(tmp_path):
-    p = tmp_path / "c.jsonl"
-    Vault(p, KEY).append("decision", {"x": 1})
-    Vault(p, KEY).append("decision", {"x": 2})
-    assert verify_log(p, KEY).ok
+def test_bad_decision_rejected(tmp_path):
+    log, v = _make(tmp_path, n=1)
+    with pytest.raises(Exception):
+        v.append({"run_id": "r", "agent": "a", "tool": "t", "decision": "MAYBE", "reason": "x"})

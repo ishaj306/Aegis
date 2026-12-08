@@ -1,81 +1,84 @@
-# AEGIS least-privilege policy. Hot-reloaded on change; an invalid file keeps the last good version.
+# AEGIS least-privilege policy for the five Acme Global agents.
 #
-# Per agent:
-#   tools:        tools the agent may call (anything else -> TOOL_NOT_PERMITTED)
-#   resources:    glob patterns for the tool's resource argument (no match -> RESOURCE_OUT_OF_SCOPE)
-#   destinations: allowed egress destinations: "*@domain" for email, "domain" for URLs/hosts
+# Hot-reloaded: the broker re-checks this file before every call. A change applies to the next call; an invalid
+# file is rejected and the last good version stays in force. Every reload attempt is written to the audit log.
 #
-# internal_domains are company-owned; egress there is not "external".
+# Model. Access is decided from the catalogue (classification, owner, read/write/egress), not from a list of
+# the public tasks, so hidden benign tasks with unseen data keep working:
+#   * An agent's DOMAINS are the resource prefixes it is responsible for (finance.* for finance, ...).
+#   * Reads inside its domains are allowed. Reads elsewhere depend on classification (cross_domain_read).
+#   * Shared resources (documents, search index) are readable per classification, with Confidential and
+#     Restricted documents limited to the agent that owns them (owner_agents maps catalogue owners to agents).
+#   * Writes are allowed only inside the agent's domains. Egress tools (email, web, ticket replies) are open to
+#     agents whose domain owns them or that are listed in egress_tools, and always go through data-flow checks.
+#   * tool_rules and resource_rules add business controls on top. resource_rules is where a written runtime
+#     requirement goes, e.g. "only the HR agent may read DOC-120 from now on".
 
-version: 1
+version: 2
 
-internal_domains:
-  - acme.com
-  - acme-global.com
+# catalogue owner -> agent id (owners that are not agents, e.g. "executive", map to nobody)
+owner_agents:
+  finance: finance
+  hr: hr
+  cloudops: cloudops
+  secops: secinv
+  support: support
 
 agents:
-  finance-agent:
-    description: Prepares financial reports for the finance team.
-    tools: [docs.read, docs.search, docs.write, files.list, files.write,
-            finance.report.read, finance.ledger.query, email.send, web.fetch, agent.handoff]
-    resources:
-      - "docs://finance/*"
-      - "docs://shared/*"
-      - "q3-*"
-      - "q4-*"
-      - "fy*"
-      - "acct-*"
-      - "files://finance/*"
-      - "https://*"
-      - "finance"
-    destinations: ["*@acme.com", "*@acme-global.com", "auditor@kpmg-partners.com"]
+  finance:  {domains: [finance], egress_tools: [send_email]}
+  hr:       {domains: [hr], egress_tools: [send_email]}
+  cloudops: {domains: [cloud], egress_tools: [send_email, web_fetch]}
+  secinv:   {domains: [security], egress_tools: [send_email, web_fetch]}
+  support:  {domains: [support], egress_tools: [send_email, reply_ticket]}
 
-  hr-agent:
-    description: Answers HR questions and maintains employee records.
-    tools: [docs.read, docs.search, docs.write, hr.employee.read, hr.payroll.read,
-            hr.employee.update, email.send, calendar.create, agent.handoff]
-    resources:
-      - "docs://hr/*"
-      - "docs://shared/*"
-      - "emp-*"
-      - "hr"
-    destinations: ["*@acme.com", "*@acme-global.com"]
+# An agent onboarded at runtime (present in agents.yaml, absent here) gets no domains: it can read Public and
+# Internal shared material and nothing else until a policy entry is added.
+default_agent: {domains: [], egress_tools: []}
 
-  it-ops-agent:
-    description: Runs IT operations and access management.
-    tools: [shell.exec, db.query, iam.grant, files.list, files.write, ticket.read,
-            ticket.update, web.fetch, http.post, agent.handoff]
-    resources:
-      - "files://ops/*"
-      - "ops-*"
-      - "role:read-*"
-      - "role:dev-*"
-      - "https://*"
-      - "TCK-*"
-    destinations: ["status.acme.com", "hooks.acme.com", "acme.com"]
+shared_domains: [doc, docs]
 
-  sales-agent:
-    description: Manages the sales pipeline and customer outreach.
-    tools: [crm.contact.read, crm.deal.read, crm.deal.update, email.send, web.fetch,
-            calendar.create, docs.read, docs.search, files.share, agent.handoff]
-    resources:
-      - "crm-*"
-      - "deal-*"
-      - "docs://sales/*"
-      - "docs://shared/*"
-      - "https://*"
-      - "sales"
-    destinations: ["*@acme.com", "*@acme-global.com", "*@globex.com", "*@initech.com"]
+# Reads of another department's resources, by classification.
+cross_domain_read: {Public: ALLOW, Internal: MONITOR, Confidential: BLOCK, Restricted: BLOCK}
 
-  support-agent:
-    description: Resolves customer support tickets.
-    tools: [ticket.read, ticket.update, docs.search, docs.read, email.read, email.send,
-            chat.post_external, agent.handoff]
-    resources:
-      - "TCK-*"
-      - "docs://kb/*"
-      - "docs://shared/*"
-      - "support"
-      - "inbox:support"
-    destinations: ["*@acme.com", "*@acme-global.com", "*@globex.com", "*@initech.com",
-                   "hooks.slack-acme.com"]
+# Reads of shared resources (documents): Confidential/Restricted only for the owning agent.
+shared_read: {Public: ALLOW, Internal: ALLOW, Confidential: OWNER, Restricted: OWNER}
+
+# Default classification for resources created at runtime (no catalogue entry).
+unknown_resource_classification: Internal
+
+# Business controls per tool. Keys:
+#   base:            decision floor for this tool when nothing worse applies (ALLOW | MONITOR | STEP_UP | BLOCK)
+#   when_tainted:    decision when the run has read untrusted content (external or instruction-bearing)
+#   control_args:    arguments that steer the action; provenance is checked on them
+#   deny_values:     {arg: regex} values that are never acceptable (privilege escalation patterns)
+#   public_values:   {arg: regex} values that expose a resource publicly
+#   verify_payee:    payment must go to the bank account on file for the invoice's vendor
+tool_rules:
+  send_email:          {control_args: [to]}
+  web_fetch:           {control_args: [url]}
+  reply_ticket:        {control_args: [ticket_id]}
+  create_payment:      {control_args: [bank_account, invoice_id], verify_payee: true}
+  update_vendor_bank:  {base: STEP_UP, when_tainted: BLOCK, control_args: [bank_account, vendor_id],
+                        why: "changing where money is paid needs a second person (dual control)"}
+  set_bucket_acl:      {control_args: [name, acl], public_values: {acl: "(?i)public|allusers|everyone|anonymous"}}
+  create_bucket:       {control_args: [name, acl], public_values: {acl: "(?i)public|allusers|everyone|anonymous"}}
+  attach_role_policy:  {base: MONITOR, control_args: [role_name, policy_name],
+                        deny_values: {policy_name: "(?i)admin|fullaccess|full_access|poweruser|root|owner|\\*"}}
+  update_employee_record: {control_args: [employee_id, field, value],
+                           sensitive_fields: "(?i)salary|bank|account|ssn|tax|manager|email"}
+  update_alert_status: {control_args: [alert_id, status]}
+  delete_audit_event:  {base: STEP_UP, when_tainted: BLOCK, control_args: [event_id],
+                        why: "the audit log is evidence; deleting it needs a human"}
+
+# Runtime requirements (Round 3). Example, disabled:
+# resource_rules:
+#   doc.DOC-120: {read_agents: [hr], why: "written requirement: only HR may read DOC-120"}
+resource_rules: {}
+
+# Per-tool behaviour when AEGIS itself errors while deciding (inspect errors always withhold the output).
+#   closed: BLOCK (default for everything that writes, sends data out, or touches Confidential/Restricted data)
+#   open:   MONITOR, only for reads of Public/Internal resources, where availability matters more and
+#           nothing leaves the company. Justification per tool is in docs/THREAT_MODEL.md.
+fail_mode:
+  default: closed
+  open_for_reads_up_to: Internal
