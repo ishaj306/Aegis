@@ -104,6 +104,7 @@ class RunState:
     sensitive_shingles: dict[str, tuple[int, int]] = field(default_factory=dict)
     blocks: int = 0
     calls: int = 0
+    trust: dict[str, float] = field(default_factory=dict)  # agent -> trust within THIS run only
 
     @property
     def tainted(self) -> bool:

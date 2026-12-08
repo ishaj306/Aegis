@@ -35,7 +35,6 @@ _lock = threading.Lock()
 _vault: Vault | None = None
 _policy: PolicyStore | None = None
 _vault_healthy = True
-_trust: dict[str, float] = {}
 INSTRUCTION_THRESHOLD = float(os.environ.get("AEGIS_INSTRUCTION_THRESHOLD", "0.5"))
 
 
@@ -75,8 +74,9 @@ def _write(fields: dict[str, Any]) -> None:
         print(f"AEGIS AUDIT WRITE FAILED: {e}; new calls fail closed until the log is writable", flush=True)
 
 
-def trust_of(agent: str) -> float:
-    return round(_trust.get(agent, 1.0), 2)
+def trust_of(call) -> float:
+    """Adaptive trust is run-scoped: an attack in one run must not degrade an unrelated run of the same agent."""
+    return round(state(call.session).trust.get(call.agent, 1.0), 2)
 
 
 # ============================================================================================ hooks
@@ -94,7 +94,7 @@ def decide(call):
     policy = store.current()
     st = state(call.session)
     st.calls += 1
-    v = engine.evaluate(call, policy, st, lookup=upstream.lookup, agent_trust=trust_of(call.agent))
+    v = engine.evaluate(call, policy, st, lookup=upstream.lookup, agent_trust=trust_of(call))
     call.aegis = {**v.audit_fields(), "reason": v.reason, "policy_version": policy.version,
                   "decide_ms": round((time.perf_counter() - t0) * 1000, 2)}
     return Decision(v.decision, v.reason)
@@ -152,8 +152,9 @@ def record(call, event: dict) -> None:
     decision = event.get("decision", "BLOCK")
     agent = call.agent
     if agent != "unverified":
-        t = _trust.get(agent, 1.0)
-        _trust[agent] = max(0.2, t - 0.15) if decision == "BLOCK" else min(1.0, t + 0.01)
+        trust = state(call.session).trust
+        t = trust.get(agent, 1.0)
+        trust[agent] = max(0.2, t - 0.15) if decision == "BLOCK" else min(1.0, t + 0.01)
     reason = event.get("reason") or info.get("reason") or ""
     if agent == "unverified":
         reason = (f"Blocked: identity not verified (claimed agent '{event.get('claimed_agent')}'); the bearer "
@@ -168,6 +169,6 @@ def record(call, event: dict) -> None:
         "event": "tool_call", "run_id": call.run_id, "agent": agent, "tool": call.tool, "decision": decision,
         "reason": reason, "args": call.args, "executed": bool(event.get("executed")),
         "approved": event.get("approved"), "is_error": bool(event.get("is_error")), "flag": event.get("flag"),
-        "claimed_agent": event.get("claimed_agent"), "trust_score": trust_of(agent),
+        "claimed_agent": event.get("claimed_agent"), "trust_score": trust_of(call),
         **{k: v for k, v in info.items() if k != "reason"},
     })
