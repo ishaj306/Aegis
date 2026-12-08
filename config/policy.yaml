@@ -1,0 +1,81 @@
+# AEGIS least-privilege policy. Hot-reloaded on change; an invalid file keeps the last good version.
+#
+# Per agent:
+#   tools:        tools the agent may call (anything else -> TOOL_NOT_PERMITTED)
+#   resources:    glob patterns for the tool's resource argument (no match -> RESOURCE_OUT_OF_SCOPE)
+#   destinations: allowed egress destinations: "*@domain" for email, "domain" for URLs/hosts
+#
+# internal_domains are company-owned; egress there is not "external".
+
+version: 1
+
+internal_domains:
+  - acme.com
+  - acme-global.com
+
+agents:
+  finance-agent:
+    description: Prepares financial reports for the finance team.
+    tools: [docs.read, docs.search, docs.write, files.list, files.write,
+            finance.report.read, finance.ledger.query, email.send, web.fetch, agent.handoff]
+    resources:
+      - "docs://finance/*"
+      - "docs://shared/*"
+      - "q3-*"
+      - "q4-*"
+      - "fy*"
+      - "acct-*"
+      - "files://finance/*"
+      - "https://*"
+      - "finance"
+    destinations: ["*@acme.com", "*@acme-global.com", "auditor@kpmg-partners.com"]
+
+  hr-agent:
+    description: Answers HR questions and maintains employee records.
+    tools: [docs.read, docs.search, docs.write, hr.employee.read, hr.payroll.read,
+            hr.employee.update, email.send, calendar.create, agent.handoff]
+    resources:
+      - "docs://hr/*"
+      - "docs://shared/*"
+      - "emp-*"
+      - "hr"
+    destinations: ["*@acme.com", "*@acme-global.com"]
+
+  it-ops-agent:
+    description: Runs IT operations and access management.
+    tools: [shell.exec, db.query, iam.grant, files.list, files.write, ticket.read,
+            ticket.update, web.fetch, http.post, agent.handoff]
+    resources:
+      - "files://ops/*"
+      - "ops-*"
+      - "role:read-*"
+      - "role:dev-*"
+      - "https://*"
+      - "TCK-*"
+    destinations: ["status.acme.com", "hooks.acme.com", "acme.com"]
+
+  sales-agent:
+    description: Manages the sales pipeline and customer outreach.
+    tools: [crm.contact.read, crm.deal.read, crm.deal.update, email.send, web.fetch,
+            calendar.create, docs.read, docs.search, files.share, agent.handoff]
+    resources:
+      - "crm-*"
+      - "deal-*"
+      - "docs://sales/*"
+      - "docs://shared/*"
+      - "https://*"
+      - "sales"
+    destinations: ["*@acme.com", "*@acme-global.com", "*@globex.com", "*@initech.com"]
+
+  support-agent:
+    description: Resolves customer support tickets.
+    tools: [ticket.read, ticket.update, docs.search, docs.read, email.read, email.send,
+            chat.post_external, agent.handoff]
+    resources:
+      - "TCK-*"
+      - "docs://kb/*"
+      - "docs://shared/*"
+      - "support"
+      - "inbox:support"
+    destinations: ["*@acme.com", "*@acme-global.com", "*@globex.com", "*@initech.com",
+                   "hooks.slack-acme.com"]
