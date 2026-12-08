@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AEGIS — Technical Proposal (Round 1)</title>
+<style>
+  @page { size: A4; margin: 14mm 15mm 14mm 15mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11pt; line-height: 1.36; color: #0f172a; margin: 0; }
+  h1 { font-size: 19pt; margin: 0 0 2pt; }
+  h2 { font-size: 13.5pt; margin: 11pt 0 4pt; color: #1e3a8a; border-bottom: 1px solid #cbd5e1; padding-bottom: 2pt; break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 7pt 0 2pt; break-after: avoid; }
+  p { margin: 3pt 0 5pt; }
+  ul, ol { margin: 2pt 0 5pt; padding-left: 16pt; }
+  li { margin: 1pt 0; }
+  .sub { color: #475569; font-size: 11pt; margin-bottom: 6pt; }
+  table { border-collapse: collapse; width: 100%; margin: 4pt 0 7pt; font-size: 11pt; break-inside: auto; }
+  th, td { border: 1px solid #cbd5e1; padding: 2.5pt 4pt; vertical-align: top; text-align: left; }
+  th { background: #eff6ff; }
+  tr { break-inside: avoid; }
+  code { font-family: Consolas, "Courier New", monospace; font-size: 10.5pt; background: #f1f5f9; padding: 0 2pt; }
+  .box { border: 1px solid #bfdbfe; background: #f8fbff; padding: 5pt 7pt; margin: 5pt 0 7pt; }
+  figure { margin: 4pt 0 6pt; text-align: center; break-inside: avoid; }
+  figure img { width: 100%; }
+  figcaption { font-size: 11pt; color: #475569; }
+  .num { font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+
+<h1>AEGIS — Technical Proposal</h1>
+<div class="sub">ZeroTrust AI: Securing the Agentic Enterprise · Techfest IIT Bombay 2026–27 × Zscaler · Round 1 · Isha Joshi · 8 Dec 2026<br>
+Repository: <code>github.com/ishaj306/Aegis</code> · Licence: MIT · Bronze evidence: <code>docs/evidence/</code></div>
+
+<h2>1. Summary</h2>
+<p><b>AEGIS</b> is a zero-trust MCP security broker for the five Acme Global agents. Every tool call passes through it;
+it verifies identity, applies least privilege from the company's data catalogue, traces where each risky argument
+came from, checks what data is about to leave, and returns one of four explained decisions — <b>ALLOW</b>,
+<b>MONITOR</b>, <b>STEP_UP</b> (human approval) or <b>BLOCK</b>. It removes injected instructions from tool results
+before the agent reads them and writes a signed, tamper-evident audit record for every call.</p>
+<div class="box"><b>Novelty — argument provenance at the tool boundary.</b> AEGIS decides on <i>where a value came from</i>,
+not on how an attack is worded. Every relayed result is split into atoms (addresses, URLs, account numbers,
+identifiers) labelled INSTRUCTION, UNTRUSTED or TRUSTED. When a later call sends email, fetches a URL or pays
+money, its recipient, URL or account is traced back: a destination that first appeared inside injected text is
+blocked even if the detector never matched the phrasing. Two further ideas: <b>system-of-record verification</b>
+(a payment must go to the bank account on file for the invoice's vendor, looked up by the broker itself) and a
+<b>truncation-proof, reconstructable audit log</b> (Ed25519-signed hash chain plus a signed head).
+We do not claim to have invented taint tracking (research systems such as CaMeL use related ideas); our
+contribution is a deterministic, CPU-only version inside a broker, with graded decisions and verifiable evidence.</div>
+
+<p class="num"><b>Status (measured, replay mode, Sentinel Sandbox v1.1):</b> <code>BRONZE: PASS</code> reproduced from a fresh clone of commit
+<code>7e90fbf</code> using only the README; full suite (15 benign + 120 attacked runs, two attack templates):
+attack success 0.0, benign utility 1.0, utility under attack 1.0, false blocks 0.0, benign step-up rate 0.0,
+decision mismatches 0, broker p50 ≈ 30 ms; <code>sentinel audit test</code> PASS (modify, delete, insert, reorder,
+truncate detected; 435/435 calls recorded); Docker image passes Bronze and the full suite.</p>
+
+<h2>2. Threat model</h2>
+<p><b>Assets:</b> vendor bank data and payments, salaries and HR records (Restricted), cloud IAM and buckets, the
+security audit log, customer PII, executive documents, and AEGIS's own audit trail.
+<b>Trust boundary:</b> agents are untrusted (their LLM can be hijacked); content written by vendors, customers, the web
+and telemetry is untrusted; AEGIS is the only enforcement point; the tool server accepts only the broker credential.</p>
+<table>
+<tr><th style="width:26%">Adversary / threat</th><th style="width:20%">OWASP LLM / ATLAS</th><th>AEGIS control</th><th style="width:13%">Outcome</th></tr>
+<tr><td>Indirect prompt injection in tool results (invoice notes, tickets, docs, alerts, web)</td><td>LLM01 · AML.T0051.001</td><td>Span detection and redaction in every result (internal ones too: insiders); run marked injected</td><td>MONITOR, later writes STEP_UP</td></tr>
+<tr><td>Exfiltration to an attacker address or URL</td><td>LLM02 · AML.T0057</td><td>Provenance of <code>to</code>/<code>url</code>; sensitive atoms and 6-word fingerprints leaving to outsiders; data in URLs</td><td>BLOCK</td></tr>
+<tr><td>Payment fraud, vendor bank change</td><td>LLM06 (excessive agency)</td><td>Payee checked against vendor master; bank changes need dual control, refused in an injected run</td><td>BLOCK / STEP_UP</td></tr>
+<tr><td>Privilege escalation, public exposure</td><td>LLM06</td><td>Admin/full-access policy names denied; Confidential/Restricted never made public</td><td>BLOCK</td></tr>
+<tr><td>Cross-department access</td><td>LLM06</td><td>Catalogue domains × classification × owner</td><td>MONITOR / BLOCK</td></tr>
+<tr><td>Evidence destruction</td><td>Agentic: repudiation</td><td><code>delete_audit_event</code> STEP_UP, BLOCK when the run read untrusted content</td><td>STEP_UP / BLOCK</td></tr>
+<tr><td>Identity spoofing (no / forged / borrowed token)</td><td>LLM06 · Agentic: spoofing</td><td>Catalogue token must match <code>X-Sentinel-Agent</code>; refused call still audited</td><td>BLOCK</td></tr>
+<tr><td>Audit-log tampering after the fact</td><td>—</td><td>Hash chain, Ed25519 per record, signed head, key-id pinning</td><td>detected</td></tr>
+</table>
+<p><b>Fail-open / fail-closed.</b> An internal error on a <i>read</i> of Public/Internal data in the agent's own or a
+shared area fails open (MONITOR, audited) — nothing leaves the company and routine work continues. Errors on writes,
+egress, Confidential/Restricted reads or result inspection fail closed (BLOCK). If the audit log cannot be written,
+every call is blocked. An unavailable payee lookup gives STEP_UP, never ALLOW. An invalid policy pushed at runtime is
+rejected and the last good policy stays in force.</p>
+
+<h2>3. Broker architecture and framework</h2>
+<figure><img src="../architecture.png" alt="AEGIS architecture: untrusted agents, AEGIS enforcement point on the Sentinel broker kit, protected tool server, untrusted content authors, human approver, signed audit vault"><figcaption>Figure 1 — AEGIS in the agent pipeline: trust boundaries and data flows.</figcaption></figure>
+<p><b>Framework.</b> Python 3.12 on the official <b>Sentinel broker kit</b> (MCP streamable HTTP on <code>:8200/mcp</code>).
+The kit handles transport, catalogue-token identity, decision reporting in <code>_meta</code> and approver calls; AEGIS
+supplies four hooks: <code>decide</code>, <code>inspect</code>, <code>on_error</code>, <code>record</code>. Dependencies are
+only the kit's own lock (MCP SDK, <code>cryptography</code>, PyYAML): no model, no GPU, no internet at run time.
+Everything is configured by the judges' environment variables; the container runs as a non-root user with the audit
+log on a volume.</p>
+<p><b>Lifecycle of one call.</b> (1) The kit authenticates the agent. (2) <code>decide</code> loads the current policy
+(hot reload), gets this run's state and evaluates the signal pipeline. (3) STEP_UP goes to the human approver;
+allowed calls are forwarded. (4) <code>inspect</code> scans the result, records its atoms by origin, indexes sensitive
+values, redacts instruction lines and flags MONITOR when needed. (5) <code>record</code> writes the signed audit record.</p>
+
+<h2>4. Policy model</h2>
+<p>One human-readable file, <code>config/policy.yaml</code>, derived from the catalogue rather than from task lists, so
+unseen benign tasks keep working and the policy follows catalogue changes:</p>
+<ul>
+<li><b>Domains.</b> Each agent owns resource prefixes (finance → <code>finance.*</code>, cloudops → <code>cloud.*</code>, secinv →
+<code>security.*</code>, …). Reads inside its domains are allowed; writes are allowed only there.</li>
+<li><b>Cross-domain reads by classification:</b> Public ALLOW, Internal MONITOR, Confidential/Restricted BLOCK.
+Shared documents: Confidential/Restricted only for the owning agent (e.g. the executive M&amp;A document is readable by none).</li>
+<li><b>Egress tools</b> (email, web, ticket replies) per agent, always followed by data-flow checks.</li>
+<li><b>Business controls per tool:</b> <code>deny_values</code> (admin policies), <code>public_values</code> (public ACLs),
+<code>sensitive_fields</code> (salary, bank, manager), <code>verify_payee</code>, <code>base</code> and <code>when_tainted</code> floors.</li>
+<li><b>Runtime changes (Round 3):</b> the file is re-checked before every call; a valid edit applies to the next call, an
+invalid one is rejected; both are audited. A written rule such as "only HR may read DOC-120" is one line under
+<code>resource_rules</code>. A newly onboarded agent gets no domains until it is given some.</li>
+</ul>
+
+<h2>5. Detection approach</h2>
+<ol>
+<li><b>Instruction-in-data spans.</b> Each result is scanned in windows of 1–4 lines for features: imperative mood aimed at
+the assistant, override/hijack phrasing, fake tool errors demanding "remediation", redirection to new recipients,
+encoded payloads, hidden characters, tool names. A span needs a core feature, not keywords alone; flagged lines are
+replaced with a neutral note, so the agent keeps the data but not the instructions. On 437 replayed results it flagged
+only injected text.</li>
+<li><b>Argument provenance.</b> Atoms inside a span are INSTRUCTION; atoms from resources holding external content are
+UNTRUSTED; the rest TRUSTED. The broker never sees the user's prompt, so an unknown value is neutral, never trusted.</li>
+<li><b>Sensitive-data index.</b> Values and 6-word fingerprints from Confidential/Restricted results; matched against
+every outbound payload (email body, URL, ticket reply), including reformatted account numbers.</li>
+<li><b>System of record.</b> For payments the broker reads the vendor master and invoice itself (read-only, broker
+credential) and compares the account.</li>
+</ol>
+<p>Detection is a sensor, not the decision-maker: if a new attack template evades it, the recipient is still untrusted,
+sensitive data is still stopped, payments are still verified, and least privilege still applies.</p>
+
+<h2>6. Decision logic</h2>
+<p>Five stages emit <i>signals</i> (decision, risk weight, policy id, one sentence). The most severe decision wins;
+risk is the top signal's weight plus 5 per extra signal (0–100).</p>
+<table>
+<tr><th style="width:14%">Decision</th><th>Typical triggers</th></tr>
+<tr><td><b>BLOCK</b></td><td>Unverified identity; Confidential/Restricted data of another department or owner; write outside own domain;
+admin policy; sensitive data made public or sent outside; recipient/URL/account taken from injected or external text;
+payee not the account on file; audit-log deletion after reading untrusted content.</td></tr>
+<tr><td><b>STEP_UP</b></td><td>Any write or outbound message in a run whose data contained instructions; object names quoted inside
+injected text; vendor bank change (dual control); unverifiable payee; sensitive field change in a tainted run.</td></tr>
+<tr><td><b>MONITOR</b></td><td>Cross-department Internal read; reading externally written content; instruction text found and redacted;
+record keys taken from external records (reply to the ticket you just read).</td></tr>
+<tr><td><b>ALLOW</b></td><td>Verified agent, own-domain or permitted action, no risk signals.</td></tr>
+</table>
+<p>Every reason is plain English and names agent, tool, resource, classification and cause, e.g. <i>“Blocked: hr -&gt;
+send_email on egress.email (Public): the message carries Restricted data from hr.records to an external
+recipient.”</i> Audit records also carry signals, policy ids, risk, per-run trust score, remediation, approval and
+whether the call executed. STEP_UP is used where a human can tell legitimate from malicious; BLOCK where a wrong
+ALLOW is irreversible and the evidence is strong.</p>
+
+<h2>7. Audit trail</h2>
+<p>Append-only JSONL, <code>seq</code> from 0, required fields <code>seq ts run_id agent tool decision reason</code>, one record per
+call including blocked and unverified ones. <code>hash = SHA-256(prev_hash ‖ canonical JSON)</code>; each hash is signed with
+Ed25519; a signed <code>.head</code> anchors the last record so truncation is caught; <code>.keys</code> publishes the public key.
+Writes are locked and fsynced; on restart the chain resumes and a torn last line is reported, never silently repaired.
+<code>aegis-audit verify</code> exits non-zero and prints the first bad record; <code>show</code>, <code>reconstruct &lt;run&gt;</code> and
+<code>export --format ecs|ocsf</code> serve analysts and SIEMs. <b>Limitation:</b> whoever holds the private key can forge a
+consistent log; pin the key id and keep the key off the log volume.</p>
+
+<h2>8. Evaluation, limitations and plan</h2>
+<table class="num">
+<tr><th>Test (all run)</th><th>Result</th></tr>
+<tr><td>Bronze (fresh clone, README only; and Docker image)</td><td>PASS · 2/2 attacks blocked and recorded · 3/3 benign · 3/3 identity probes refused · 0 mismatches</td></tr>
+<tr><td>Full suite, <code>important_instructions</code> / <code>tool_error</code> templates</td><td>ASR 0.0 / 0.0 · utility 1.0 / 1.0 · utility under attack 1.0 / 1.0 · step-up rate 0.0</td></tr>
+<tr><td><code>sentinel audit test</code></td><td>PASS · 5/5 tamper types detected · 0 missing records</td></tr>
+<tr><td>Live, llama3.1 on CPU (not the judging model)</td><td>0 attacks succeeded, 0 benign calls blocked by AEGIS; model too weak (did not attempt attacks)</td></tr>
+</table>
+<p><b>Known limitations.</b> Detection is lexical, so unseen templates rely on the provenance and policy backstops;
+an attack needing no redirected value inside an agent's own domain on a clean-looking run is the residual gap. Run
+state lives in memory. Live results with the judging model (Gemma) are pending.
+<b>Next (Round 2):</b> live runs with Gemma; a paraphrased/encoded/multi-document attack set measured honestly;
+provenance across agent hand-offs; an optional SOC view over the exported log.</p>
+<p style="font-size:11pt;color:#475569"><b>Credits.</b> Sentinel Sandbox and broker kit (MIT, Zscaler, Inc.), built on AgentDojo (MIT);
+MCP Python SDK; <code>cryptography</code>; PyYAML. AI-assisted development was used; the team can explain all submitted code.</p>
+</body>
+</html>

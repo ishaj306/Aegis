@@ -1,3 +1,5 @@
+> Superseded draft (written before the Sentinel kit was available). The current proposal is [AEGIS_Technical_Proposal.pdf](AEGIS_Technical_Proposal.pdf).
+
 # AEGIS — Technical Proposal
 
 ZeroTrust AI: Securing the Agentic Enterprise · Techfest IIT Bombay 2026–27 × Zscaler

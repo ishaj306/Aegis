@@ -29,6 +29,15 @@ AEGIS bug — adaptive trust leaked across runs — which is fixed (trust is now
 
 Not verified here: live mode with the judging model `gemma4:e4b-it-q4_K_M`, and the judges' hidden tasks and attacks. See [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) for the full compliance matrix.
 
+## Round 1 materials
+
+* Technical proposal: [docs/proposal/AEGIS_Technical_Proposal.pdf](docs/proposal/AEGIS_Technical_Proposal.pdf) (4 pages)
+* Architecture diagram: [docs/architecture.png](docs/architecture.png) ([SVG](docs/architecture.svg))
+* Bronze evidence, produced from a fresh clone of commit `7e90fbf` with the steps below:
+  [command output ending in `BRONZE: PASS`](docs/evidence/bronze_output.txt) and
+  [the blocks in the audit log](docs/evidence/bronze_audit_log.txt)
+  (raw signed log: `docs/evidence/bronze_audit.jsonl`, verify with `aegis-audit verify docs/evidence/bronze_audit.jsonl`)
+
 ## How a call is decided
 
 1. **Identity** — done by the kit: the bearer token must be the catalogue token of the agent named in
@@ -53,13 +62,20 @@ into the audit record.
 
 ## Run it
 
+Reproduce Bronze from a fresh clone (needs [uv](https://docs.astral.sh/uv/); the Sentinel kit is vendored in
+`vendor/sentinel-sandbox`). Three terminals, all in `vendor/sentinel-sandbox`:
+
 ```bash
-# with the Sentinel kit environment (vendored in vendor/sentinel-sandbox)
-cd vendor/sentinel-sandbox && uv sync
-PYTHONPATH=../.. uv run sentinel tools                       # terminal 1: tool server + approver
-PYTHONPATH=../.. uv run sentinel broker --module aegis.broker # terminal 2: AEGIS on :8200
-uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite bronze
+git clone https://github.com/ishaj306/Aegis.git && cd Aegis/vendor/sentinel-sandbox && uv sync
+PYTHONPATH=../.. uv run sentinel tools                        # terminal 1: tool server + approver
+PYTHONPATH=../.. uv run sentinel broker --module aegis.broker  # terminal 2: AEGIS on :8200
+uv run sentinel check --broker http://127.0.0.1:8200/mcp --suite bronze   # terminal 3 → BRONZE: PASS
+PYTHONPATH=../.. uv run python -m aegis.audit_cli show ../../var/audit.jsonl --decision BLOCK   # the blocks
+PYTHONPATH=../.. uv run python -m aegis.audit_cli verify ../../var/audit.jsonl                  # chain intact
 ```
+
+Windows PowerShell: set the path with `$env:PYTHONPATH = "../.."` in each terminal, then run the same commands
+without the `PYTHONPATH=../..` prefix.
 
 Container (judges' procedure):
 

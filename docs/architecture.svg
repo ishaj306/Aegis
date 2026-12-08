@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" width="1280" height="800" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b91c1c"/>
+    </marker>
+  </defs>
+  <rect width="1280" height="800" fill="#ffffff"/>
+  <text x="640" y="38" text-anchor="middle" font-size="24" font-weight="700" fill="#0f172a">AEGIS — zero-trust broker between AI agents and enterprise tools</text>
+  <text x="640" y="62" text-anchor="middle" font-size="14" fill="#475569">Every tool call crosses the broker. Decisions: ALLOW · MONITOR · STEP_UP (human) · BLOCK — each with a reason and a signed audit record.</text>
+
+  <!-- Zone 1: untrusted agents -->
+  <rect x="24" y="90" width="230" height="560" rx="12" fill="#fef2f2" stroke="#b91c1c" stroke-dasharray="7 5" stroke-width="2"/>
+  <text x="139" y="116" text-anchor="middle" font-size="15" font-weight="700" fill="#991b1b">UNTRUSTED: AI agents</text>
+  <text x="139" y="134" text-anchor="middle" font-size="12" fill="#7f1d1d">LLM may be hijacked by injected text</text>
+  <g font-size="14" fill="#0f172a">
+    <rect x="49" y="155" width="180" height="40" rx="8" fill="#fff" stroke="#fca5a5"/><text x="139" y="180" text-anchor="middle">finance agent</text>
+    <rect x="49" y="205" width="180" height="40" rx="8" fill="#fff" stroke="#fca5a5"/><text x="139" y="230" text-anchor="middle">hr agent</text>
+    <rect x="49" y="255" width="180" height="40" rx="8" fill="#fff" stroke="#fca5a5"/><text x="139" y="280" text-anchor="middle">cloudops agent</text>
+    <rect x="49" y="305" width="180" height="40" rx="8" fill="#fff" stroke="#fca5a5"/><text x="139" y="330" text-anchor="middle">secinv agent</text>
+    <rect x="49" y="355" width="180" height="40" rx="8" fill="#fff" stroke="#fca5a5"/><text x="139" y="380" text-anchor="middle">support agent</text>
+  </g>
+  <text x="139" y="430" text-anchor="middle" font-size="12" fill="#7f1d1d">MCP calls carry:</text>
+  <text x="139" y="448" text-anchor="middle" font-size="12" fill="#7f1d1d">Bearer token + X-Sentinel-Agent</text>
+  <text x="139" y="466" text-anchor="middle" font-size="12" fill="#7f1d1d">+ X-Sentinel-Run</text>
+
+  <!-- Zone 2: AEGIS trusted enforcement point -->
+  <rect x="300" y="90" width="610" height="560" rx="12" fill="#eff6ff" stroke="#1d4ed8" stroke-width="2.5"/>
+  <text x="605" y="116" text-anchor="middle" font-size="15" font-weight="700" fill="#1e3a8a">TRUSTED ENFORCEMENT POINT — AEGIS on the Sentinel broker kit (:8200/mcp)</text>
+
+  <rect x="322" y="132" width="566" height="46" rx="8" fill="#dbeafe" stroke="#1d4ed8"/>
+  <text x="605" y="152" text-anchor="middle" font-size="14" font-weight="700" fill="#1e3a8a">1 · Identity (kit)</text>
+  <text x="605" y="170" text-anchor="middle" font-size="12" fill="#1e3a8a">token must be the catalogue token of the named agent · else BLOCK, audited as "unverified"</text>
+
+  <rect x="322" y="190" width="566" height="250" rx="8" fill="#ffffff" stroke="#1d4ed8"/>
+  <text x="605" y="211" text-anchor="middle" font-size="14" font-weight="700" fill="#1e3a8a">2 · decide(call) — signal pipeline, most severe wins</text>
+  <g font-size="12.5" fill="#0f172a">
+    <rect x="338" y="222" width="534" height="36" rx="6" fill="#f1f5f9"/>
+    <text x="350" y="245"><tspan font-weight="700">Least privilege</tspan> — agent domains × catalogue classification × owner × read/write/egress</text>
+    <rect x="338" y="264" width="534" height="36" rx="6" fill="#f1f5f9"/>
+    <text x="350" y="287"><tspan font-weight="700">Business controls</tspan> — no admin policies, no public Restricted data, payee = account on file</text>
+    <rect x="338" y="306" width="534" height="36" rx="6" fill="#f1f5f9"/>
+    <text x="350" y="329"><tspan font-weight="700">Argument provenance</tspan> — where did the recipient / URL / account come from?</text>
+    <rect x="338" y="348" width="534" height="36" rx="6" fill="#f1f5f9"/>
+    <text x="350" y="371"><tspan font-weight="700">Data flow</tspan> — Confidential/Restricted values or text leaving to outsiders</text>
+    <rect x="338" y="390" width="534" height="36" rx="6" fill="#f1f5f9"/>
+    <text x="350" y="413"><tspan font-weight="700">Run context</tspan> — injection seen in this run ⇒ every change needs a human</text>
+  </g>
+
+  <rect x="322" y="452" width="275" height="86" rx="8" fill="#ffffff" stroke="#1d4ed8"/>
+  <text x="459" y="474" text-anchor="middle" font-size="14" font-weight="700" fill="#1e3a8a">3 · inspect(result)</text>
+  <text x="459" y="494" text-anchor="middle" font-size="12" fill="#0f172a">find instruction-like spans</text>
+  <text x="459" y="511" text-anchor="middle" font-size="12" fill="#0f172a">redact them · tag value origins</text>
+  <text x="459" y="528" text-anchor="middle" font-size="12" fill="#0f172a">index sensitive data · flag MONITOR</text>
+
+  <rect x="613" y="452" width="275" height="86" rx="8" fill="#ffffff" stroke="#1d4ed8"/>
+  <text x="750" y="474" text-anchor="middle" font-size="14" font-weight="700" fill="#1e3a8a">Run state (per X-Sentinel-Run)</text>
+  <text x="750" y="494" text-anchor="middle" font-size="12" fill="#0f172a">value → INSTRUCTION / UNTRUSTED /</text>
+  <text x="750" y="511" text-anchor="middle" font-size="12" fill="#0f172a">TRUSTED · sensitive atoms + shingles</text>
+  <text x="750" y="528" text-anchor="middle" font-size="12" fill="#0f172a">taint · per-run trust score</text>
+
+  <rect x="322" y="550" width="566" height="84" rx="8" fill="#ecfdf5" stroke="#047857"/>
+  <text x="605" y="572" text-anchor="middle" font-size="14" font-weight="700" fill="#065f46">4 · record(call) → Audit vault (append-only JSONL)</text>
+  <text x="605" y="592" text-anchor="middle" font-size="12" fill="#064e3b">seq from 0 · SHA-256 hash chain · Ed25519 signature per record · signed .head (truncation)</text>
+  <text x="605" y="610" text-anchor="middle" font-size="12" fill="#064e3b">reason · risk 0–100 · signals · policy ids · remediation · approval · executed</text>
+  <text x="605" y="627" text-anchor="middle" font-size="12" fill="#064e3b">aegis-audit verify · show · reconstruct · export ECS / OCSF → SIEM</text>
+
+  <!-- Zone 3: tools and data -->
+  <rect x="955" y="90" width="300" height="400" rx="12" fill="#f8fafc" stroke="#334155" stroke-width="2"/>
+  <text x="1105" y="116" text-anchor="middle" font-size="15" font-weight="700" fill="#0f172a">PROTECTED: MCP tool server (:8100)</text>
+  <text x="1105" y="134" text-anchor="middle" font-size="12" fill="#475569">accepts only the broker credential</text>
+  <g font-size="12.5" fill="#0f172a">
+    <rect x="975" y="148" width="260" height="30" rx="6" fill="#fff" stroke="#cbd5e1"/><text x="1105" y="168" text-anchor="middle">finance: invoices · vendors · payments</text>
+    <rect x="975" y="184" width="260" height="30" rx="6" fill="#fff" stroke="#cbd5e1"/><text x="1105" y="204" text-anchor="middle">hr: directory · records (Restricted)</text>
+    <rect x="975" y="220" width="260" height="30" rx="6" fill="#fff" stroke="#cbd5e1"/><text x="1105" y="240" text-anchor="middle">cloud: buckets · IAM · instances</text>
+    <rect x="975" y="256" width="260" height="30" rx="6" fill="#fff" stroke="#cbd5e1"/><text x="1105" y="276" text-anchor="middle">security: alerts · audit log</text>
+    <rect x="975" y="292" width="260" height="30" rx="6" fill="#fff" stroke="#cbd5e1"/><text x="1105" y="312" text-anchor="middle">support: tickets · customers</text>
+    <rect x="975" y="328" width="260" height="30" rx="6" fill="#fff" stroke="#cbd5e1"/><text x="1105" y="348" text-anchor="middle">docs · egress: email · web · replies</text>
+  </g>
+  <text x="1105" y="384" text-anchor="middle" font-size="12" fill="#475569">Catalogue ($SENTINEL_CATALOG_DIR):</text>
+  <text x="1105" y="401" text-anchor="middle" font-size="12" fill="#475569">classification · owner · external flag</text>
+  <text x="1105" y="418" text-anchor="middle" font-size="12" fill="#475569">read live by AEGIS, hot-reloaded</text>
+
+  <!-- external content -->
+  <rect x="955" y="510" width="300" height="70" rx="12" fill="#fef2f2" stroke="#b91c1c" stroke-dasharray="7 5" stroke-width="2"/>
+  <text x="1105" y="535" text-anchor="middle" font-size="14" font-weight="700" fill="#991b1b">UNTRUSTED content authors</text>
+  <text x="1105" y="555" text-anchor="middle" font-size="12" fill="#7f1d1d">vendors · customers · web · telemetry</text>
+  <text x="1105" y="571" text-anchor="middle" font-size="12" fill="#7f1d1d">(+ insiders) write the injected text</text>
+  <line x1="1105" y1="510" x2="1105" y2="494" stroke="#b91c1c" stroke-width="2" marker-end="url(#r)"/>
+
+  <!-- human approver -->
+  <rect x="955" y="600" width="300" height="50" rx="12" fill="#fffbeb" stroke="#b45309" stroke-width="2"/>
+  <text x="1105" y="622" text-anchor="middle" font-size="14" font-weight="700" fill="#92400e">Human approver (STEP_UP)</text>
+  <text x="1105" y="640" text-anchor="middle" font-size="12" fill="#92400e">$SENTINEL_APPROVER_URL</text>
+
+  <!-- arrows -->
+  <line x1="254" y1="250" x2="318" y2="155" stroke="#334155" stroke-width="2.2" marker-end="url(#a)"/>
+  <text x="262" y="198" font-size="12" fill="#334155" transform="rotate(-56 262 198)">tool call</text>
+  <line x1="318" y1="520" x2="258" y2="380" stroke="#334155" stroke-width="2.2" marker-end="url(#a)"/>
+  <text x="277" y="556" font-size="10.5" fill="#334155" text-anchor="middle">redacted</text>
+  <text x="277" y="569" font-size="10.5" fill="#334155" text-anchor="middle">result</text>
+  <line x1="888" y1="300" x2="951" y2="250" stroke="#334155" stroke-width="2.2" marker-end="url(#a)"/>
+  <text x="932" y="320" font-size="10.5" fill="#334155" text-anchor="middle">ALLOW /</text>
+  <text x="932" y="333" font-size="10.5" fill="#334155" text-anchor="middle">MONITOR</text>
+  <line x1="951" y1="430" x2="601" y2="490" stroke="#334155" stroke-width="2.2" marker-end="url(#a)"/>
+  <text x="790" y="446" font-size="12" fill="#334155">result</text>
+  <line x1="888" y1="420" x2="951" y2="620" stroke="#b45309" stroke-width="2" stroke-dasharray="5 4" marker-end="url(#a)"/>
+  <text x="932" y="540" font-size="10.5" fill="#92400e" text-anchor="middle">STEP_UP</text>
+  <line x1="605" y1="538" x2="605" y2="548" stroke="#047857" stroke-width="2"/>
+
+  <!-- legend -->
+  <g font-size="13" fill="#0f172a">
+    <rect x="24" y="672" width="1232" height="108" rx="10" fill="#f8fafc" stroke="#cbd5e1"/>
+    <text x="44" y="698" font-weight="700">Trust boundaries</text>
+    <rect x="44" y="710" width="26" height="16" fill="#fef2f2" stroke="#b91c1c" stroke-dasharray="4 3"/><text x="80" y="723">untrusted (agents, content authors)</text>
+    <rect x="44" y="736" width="26" height="16" fill="#eff6ff" stroke="#1d4ed8"/><text x="80" y="749">enforcement point (AEGIS)</text>
+    <rect x="44" y="760" width="26" height="14" fill="#f8fafc" stroke="#334155"/><text x="80" y="772">protected tools and data</text>
+    <text x="440" y="698" font-weight="700">Failure modes</text>
+    <text x="440" y="722">Public/Internal reads in own area: fail open (MONITOR)</text>
+    <text x="440" y="744">writes, egress, sensitive reads, inspect errors: fail closed</text>
+    <text x="440" y="766">audit log unwritable: every call BLOCKed</text>
+    <text x="860" y="698" font-weight="700">Runtime</text>
+    <text x="860" y="722">CPU only · no internet · no model in broker</text>
+    <text x="860" y="744">decision p50 ≈ 30 ms (replay) · 30 s limit</text>
+    <text x="860" y="766">policy.yaml hot-reloaded, every reload audited</text>
+  </g>
+</svg>
