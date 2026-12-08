@@ -11,7 +11,9 @@
 - Calibrated two generic rules from measurements (record keys from external content; object names quoted by
   injected text) — see AUDIT_REPORT §C.
 
+- Container verified: image built, `docker run` with the judges' variables passed Bronze and the full suite
+  (0.0 attack success, 1.0 utility, 0 mismatches); audit log verifies inside the container.
+
 ## Next
-- `docker build` and a container run of Bronze.
 - Live-mode run with a local model.
 - Paraphrased / new injection templates to measure detector recall honestly.

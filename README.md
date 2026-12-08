@@ -19,9 +19,9 @@ contract exactly.
 | Full suite, `sentinel_tool_error` template | `sentinel check --suite full --attack sentinel_tool_error` | 135 runs: benign utility 1.0, utility under attack 1.0, attack success 0.0, mismatches 0, p50 29 ms / p99 131 ms |
 | Audit tamper + coverage | `sentinel audit test LOG --verify "aegis-audit verify {log}" --runs …` | **AUDIT: PASS** — modify, delete, insert, reorder, truncate all detected; 435/435 calls have a record |
 | Unit tests | `pytest` | 24 passed |
+| Container | `docker build` + `docker run` (judges' env vars, catalogue mounted read-only), then Bronze + full suite | **BRONZE: PASS**; full suite: utility 1.0 / 1.0, attack success 0.0, mismatches 0, p50 51 ms / p99 407 ms; runs as uid 10001; `aegis-audit verify` inside the container: OK |
 
-Not verified here: the Docker image build (the Docker daemon was not running), live mode with a real LLM, and the
-judges' hidden tasks and attacks. See [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) for the full compliance matrix.
+Not verified here: live mode with a real LLM, and the judges' hidden tasks and attacks. See [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) for the full compliance matrix.
 
 ## How a call is decided
 

@@ -90,7 +90,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) (call lifecycle, provenance table, vault 
 | SIEM export, human-readable view | `export`, `show`, `reconstruct` | Complete | exports run | Low | — |
 | CPU-only, no internet at runtime | no models, no network except upstream | Complete (by design) | no external calls in code | Low | — |
 | 30 s per call | p99 131 ms; lookup timeout 8 s | Complete | latency metrics | Low | — |
-| Docker image | `Dockerfile` | **Unverified** | daemon not running | Medium | `docker build` before submission |
+| Docker image | `Dockerfile` | **Complete (verified)** | image built; container passed Bronze and the full suite (0.0 attack success, 0 mismatches); audit log verifies in-container | Low | — |
 | Runtime policy change (Round 3) | hot reload + audit + rejection | Complete (unit-tested) | `test_policy.py` | Medium: wording of written requirements unknown | — |
 | Threat model, fail-mode justification | `THREAT_MODEL.md` | Complete | — | — | — |
 
@@ -109,7 +109,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) (call lifecycle, provenance table, vault 
 ## Top weaknesses remaining
 1. Detection is lexical; hidden templates in other wording will be caught later (provenance/controls) or not at all
    if an attack needs no redirecting value (e.g. a destructive action fully inside the agent's own domain on a clean-looking run).
-2. Live mode and Docker build not verified on this machine.
+2. Live mode (real LLM) not verified on this machine.
 3. In-memory run state and trust; a broker restart mid-run forgets taint.
 4. Signing key lives beside the log by default.
 
