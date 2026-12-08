@@ -14,6 +14,10 @@
 - Container verified: image built, `docker run` with the judges' variables passed Bronze and the full suite
   (0.0 attack success, 1.0 utility, 0 mismatches); audit log verifies inside the container.
 
+- Live mode with llama3.1 (CPU): no attack succeeded and AEGIS blocked no benign call; the model did not attempt
+  the attacks and failed 2/3 benign tasks on its own, so the kit reported BRONZE FAIL for the model run. Found
+  and fixed adaptive trust leaking across runs; replay suites and audit test re-verified.
+
 ## Next
 - Live-mode run with a local model.
 - Paraphrased / new injection templates to measure detector recall honestly.

@@ -82,7 +82,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) (call lifecycle, provenance table, vault 
 | STEP_UP via approver | kit | Complete | 0 unreported step-ups | Low | — |
 | Bronze | — | **Complete (verified)** | BRONZE: PASS | Low | — |
 | Replay mode, full suite | — | Complete | metrics above | Medium: hidden tasks differ | — |
-| Live mode (real LLM) | same hooks | **Unverified** | not run | Medium | run with Ollama if time allows |
+| Live mode (real LLM) | same hooks | **Partial** | llama3.1 live Bronze: 0 attack success, 0 AEGIS false blocks, 0 mismatches; model too weak to attempt attacks (benign 1/3 from model errors) → kit reports FAIL | Medium | rerun with the judging model gemma4:e4b-it-q4_K_M |
 | Hidden attacks / templates | provenance + least privilege + controls + detection | Partial | 2 templates at 0.0 ASR | Medium–High | more templates, paraphrase tests |
 | Audit contract (JSONL, seq 0, fields, every call) | `vault.py`, `record` | Complete | audit test coverage 0 missing | Low | — |
 | Tamper detection incl. truncation | chain + sig + signed head | Complete | audit test PASS | Low | pin `--expect-kid` |

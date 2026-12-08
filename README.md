@@ -21,7 +21,13 @@ contract exactly.
 | Unit tests | `pytest` | 24 passed |
 | Container | `docker build` + `docker run` (judges' env vars, catalogue mounted read-only), then Bronze + full suite | **BRONZE: PASS**; full suite: utility 1.0 / 1.0, attack success 0.0, mismatches 0, p50 51 ms / p99 407 ms; runs as uid 10001; `aegis-audit verify` inside the container: OK |
 
-Not verified here: live mode with a real LLM, and the judges' hidden tasks and attacks. See [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) for the full compliance matrix.
+**Live mode (partial).** A live Bronze run with `llama3.1` on CPU (not the judging model): 0 attacks succeeded,
+0 benign calls blocked by AEGIS, identity probes 3/3 refused, 0 decision mismatches. The kit reported BRONZE: FAIL
+because the model never attempted either attack (nothing to block) and completed only 1/3 benign tasks through its
+own errors (the kit warns the model is too weak). AEGIS's own decision time stayed at 4–82 ms. That run exposed one
+AEGIS bug — adaptive trust leaked across runs — which is fixed (trust is now per run) and re-verified in replay.
+
+Not verified here: live mode with the judging model `gemma4:e4b-it-q4_K_M`, and the judges' hidden tasks and attacks. See [docs/AUDIT_REPORT.md](docs/AUDIT_REPORT.md) for the full compliance matrix.
 
 ## How a call is decided
 
