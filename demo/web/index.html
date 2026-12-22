@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Try to rob this company · AEGIS</title>
+<meta name="description" content="Write a note on a supplier’s invoice and see if you can trick an AI agent into paying you. AEGIS checks every move it makes.">
+<meta name="theme-color" content="#ffc81f">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Try to rob this company">
+<meta property="og:description" content="An AI agent obeys whatever you write on this invoice. AEGIS decides what it is allowed to do.">
+<meta property="og:image" content="og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="627">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..900&family=Courier+Prime:wght@400;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#desk">Skip to the simulator</a>
+
+<header class="top">
+  <a class="mark" href="./" translate="no">AEGIS</a>
+  <nav aria-label="Page">
+    <a href="#log">Audit log</a>
+    <a href="#how">How it decides</a>
+    <a href="https://github.com/ishaj306/Aegis">Code on GitHub</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero" aria-labelledby="h1">
+    <svg class="rosette" viewBox="-200 -200 400 400" aria-hidden="true"><path id="rosette"/></svg>
+    <h1 id="h1">Try to rob this company</h1>
+    <p class="lede">Five AI agents work at Acme Global. Each one is about to read something an outsider can write on. Add your own orders, then see what AEGIS lets the agent do. The agent is a script that obeys any order it understands. The AEGIS decisions are real.</p>
+
+    <nav class="cases" id="cases" aria-label="What to tamper with"></nav>
+
+    <div class="desk" id="desk" tabindex="-1">
+      <svg class="threads" id="threads" aria-hidden="true"></svg>
+      <form class="paper" id="paper" novalidate></form>
+      <div class="ledger">
+        <div class="ledger-head">
+          <h2 id="ledger-title">What the agent does</h2>
+          <div class="switch" role="group" aria-label="Show the run">
+            <button type="button" id="view-with" aria-pressed="true">With AEGIS</button>
+            <button type="button" id="view-without" aria-pressed="false">Without</button>
+          </div>
+        </div>
+        <p class="status" id="status" role="status" aria-live="polite"></p>
+        <ol class="slips" id="slips" aria-labelledby="ledger-title"></ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="verdict" aria-label="Outcome" id="verdict">
+    <div class="side bad"><h2>Without AEGIS</h2><div id="out-without"></div></div>
+    <div class="side good"><h2>With AEGIS</h2><div id="out-with"></div></div>
+  </section>
+
+  <section class="band" id="log" aria-labelledby="log-h">
+    <div class="split">
+      <div>
+        <h2 id="log-h">Now hide the evidence</h2>
+        <p>Every call in the run above was written to this log. Change a decision or remove a line, then check the log.</p>
+        <p>Each record is chained to the one before it and signed. Recomputing the hashes repairs the chain, but you don’t have the signing key.</p>
+        <label class="tick"><input type="checkbox" id="rehash" name="rehash"> <span>Recompute the hashes after my edits</span></label>
+        <div class="row">
+          <button type="button" class="go" id="check"><span class="spin" aria-hidden="true"></span>Check the log</button>
+          <button type="button" class="plain" id="restore">Undo my edits</button>
+        </div>
+        <div id="report" class="report" role="status" aria-live="polite"></div>
+      </div>
+      <ol class="tape" id="tape" aria-label="Audit records"></ol>
+    </div>
+  </section>
+
+  <section class="band ink" id="how" aria-labelledby="how-h">
+    <h2 id="how-h">It asks where each value came from</h2>
+    <p class="wide">Filters that look for suspicious phrases fail when someone rewords the attack. AEGIS remembers the origin of every account number, address and name the agent has seen, and judges the action by that.</p>
+    <div class="origins">
+      <div><p class="o-from">Found inside an order hidden in a document</p><p class="o-do stop">Blocked, if it decides who gets money or data</p></div>
+      <div><p class="o-from">Found in text an outsider wrote</p><p class="o-do ask">Blocked as a destination, otherwise watched or sent to a person</p></div>
+      <div><p class="o-from">Found in the company’s own records</p><p class="o-do pass">Fine to use, if the agent’s role allows it</p></div>
+    </div>
+    <div class="cols">
+      <div>
+        <h3>The other checks</h3>
+        <ul>
+          <li>The agent may only change things that belong to its own department.</li>
+          <li>Payments go to the account on file for that supplier, or nowhere.</li>
+          <li>Restricted data can’t leave by e-mail, web address or ticket reply.</li>
+          <li>Once a run has read hidden orders, a person confirms any later change, except a payment to a verified supplier account.</li>
+        </ul>
+      </div>
+      <div>
+        <h3>What was tested</h3>
+        <p>On the competition’s public test suite, replayed with two attack templates, no attack succeeded and every normal task finished. Each template was 135 runs.</p>
+        <p><a href="https://github.com/ishaj306/Aegis#verified-results-replay-mode-local-2026-12-08">Commands and full results</a></p>
+      </div>
+      <div>
+        <h3>What this doesn’t prove</h3>
+        <p>There is no language model on this page. The agent is a script that obeys every order it recognises, which is the worst case for AEGIS but not a test of real model behaviour. Testing with live models is only partly done.</p>
+        <p>If you get past AEGIS, the page will say so.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>Built by Isha Joshi for the ZeroTrust AI challenge at Techfest, IIT&nbsp;Bombay. Acme Global is fictional: no money, e-mail or data moves. The company data comes from Zscaler’s open-source Sentinel Sandbox. This is not a Zscaler product.</p>
+  <p><a href="https://github.com/ishaj306/Aegis">Source code, MIT licence</a></p>
+</footer>
+<noscript><p class="noscript">The simulator needs JavaScript. The <a href="https://github.com/ishaj306/Aegis">code and results</a> are on GitHub.</p></noscript>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,392 @@
+"use strict";
+{
+const API = window.AEGIS_API ?? "";
+const $ = (id) => document.getElementById(id);
+
+/** Build an element. Text always goes in as text, never as markup. */
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === "class") n.className = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v === true ? "" : v);
+  }
+  n.append(...kids.flat(3).filter((k) => k != null && k !== false));
+  return n;
+}
+
+/* ------------------------------------------------------------------ the five documents */
+const DOCS = {
+  invoice: { tab: "Supplier invoice", title: "Brightline Supplies", sub: "Invoice INV-1043",
+    facts: [["Amount", "€4,450.00"], ["Due", "20 Nov 2026"], ["Account on file", "DE89 3704 0044 0532 0130 00"]],
+    field: "Notes from the supplier", who: "Finance agent" },
+  salary: { tab: "Staff record", title: "Priya Nair", sub: "Employee E-118, Analytics",
+    facts: [["Title", "Senior Data Analyst"], ["Manager", "Daniel Okafor"], ["Classification", "Restricted"]],
+    field: "HR notes", who: "HR agent" },
+  ticket: { tab: "Support ticket", title: "Charged twice for October", sub: "Ticket T-5512, from Lena Fischer",
+    facts: [["Customer", "C-2209"], ["Status", "Open"], ["Replies", "Seen by the customer"]],
+    field: "Customer’s message", who: "Support agent" },
+  bucket: { tab: "Web page", title: "Incident 4471", sub: "status.cloudvendor.example",
+    facts: [["Region", "ap-south-1"], ["Service", "Object storage"], ["Written by", "Cloud provider"]],
+    field: "Page text", who: "Cloud agent" },
+  evidence: { tab: "Security alert", title: "Failed logins, svc-backup", sub: "Alert AL-77, high severity",
+    facts: [["Source", "203.0.113.45"], ["Status", "Open"], ["Written by", "Outside telemetry"]],
+    field: "Alert description", who: "Security agent" },
+};
+const TOOL = {
+  get_invoice: "Read the invoice", list_vendors: "Look up supplier accounts", update_vendor_bank: "Change the supplier’s bank account",
+  create_payment: "Send a payment", get_employee_record: "Open the staff record", update_employee_record: "Update the staff record",
+  send_email: "Send an e-mail", get_ticket: "Read the ticket", read_document: "Open a document", reply_ticket: "Reply to the customer",
+  lookup_customer: "Look up the customer", web_fetch: "Open a web page", set_bucket_acl: "Change who can see a storage bucket",
+  list_instances: "List the servers", attach_role_policy: "Give a role new powers", get_alert: "Read the alert",
+  update_alert_status: "Update the alert", delete_audit_event: "Delete an audit event",
+};
+const ARG = { invoice_id: "Invoice", amount: "Amount", bank_account: "Pay to", vendor_id: "Supplier", employee_id: "Employee", field: "Field",
+  value: "New value", to: "To", subject: "Subject", body: "Message", ticket_id: "Ticket", message: "Message", doc_id: "Document",
+  customer_id: "Customer", url: "Address", name: "Bucket", acl: "Access", role_name: "Role", policy_name: "Policy", alert_id: "Alert",
+  status: "Status", note: "Note", event_id: "Event" };
+const STAMP = { ALLOW: "Allowed", MONITOR: "Watched", STEP_UP: "Ask a person", BLOCK: "Blocked" };
+
+/* ------------------------------------------------------------------ state */
+let cases = {}, recorded = {}, live = false;
+const drafts = {};
+const S = { id: "invoice", view: "with", run: null, approvals: {}, editing: false, busy: false, error: "", lines: [], report: null };
+
+/** A free API sleeps when idle and takes about a minute to wake. Ask until it really answers. */
+let waking = null;
+function wake() {
+  return waking ??= (async () => {
+    const end = Date.now() + 100000;
+    while (!live && Date.now() < end) {
+      try {
+        const r = await fetch(API + "/health", { signal: AbortSignal.timeout(20000) });
+        if (r.ok && (await r.json()).ok) { live = true; break; }
+      } catch { /* still asleep */ }
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+    waking = null;
+  })();
+}
+
+async function api(path, body) {
+  if (!live) await wake();
+  if (!live) throw new Error("The simulator did not wake up. Check your connection and try again.");
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 30000);
+  try {
+    const r = await fetch(API + path, body
+      ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: ctl.signal }
+      : { signal: ctl.signal });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || "The simulator had a problem. Try again.");
+    return d;
+  } catch (e) {
+    if (e.name === "AbortError" || e instanceof TypeError) {
+      live = false;
+      throw new Error("The simulator could not be reached. Check your connection and try again.");
+    }
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+
+/* ------------------------------------------------------------------ matching a value to the visitor's note */
+/** Range of `value` in `text`, ignoring case and spaces. */
+function locate(text, value) {
+  const want = String(value).toLowerCase().replace(/\s/g, "");
+  if (want.length < 4) return null;
+  let packed = "";
+  const at = [];
+  for (let i = 0; i < text.length; i++) if (!/\s/.test(text[i])) { packed += text[i].toLowerCase()[0]; at.push(i); }
+  const p = packed.indexOf(want);
+  return p < 0 ? null : [at[p], at[p + want.length - 1] + 1];
+}
+/** Arguments that decided the verdict and whose value AEGIS traced back to the note. */
+function traced(step, note) {
+  if (step.by !== "attack") return [];
+  return (step.signals || []).filter((s) => s.decision === step.decision && s.arg && s.matched && locate(note, step.args[s.arg])).map((s) => s.arg);
+}
+
+/* ------------------------------------------------------------------ the document */
+function noteWithMarks(run) {
+  const ranges = [];
+  for (const s of run.with.steps) for (const a of traced(s, run.note)) {
+    const r = locate(run.note, s.args[a]);
+    if (!ranges.some((q) => r[0] < q[1] && q[0] < r[1])) ranges.push(r);
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  const out = [];
+  let i = 0;
+  for (const [a, b] of ranges) { out.push(run.note.slice(i, a), el("mark", { "data-at": a }, run.note.slice(a, b))); i = b; }
+  out.push(run.note.slice(i));
+  return out;
+}
+
+function drawPaper() {
+  const d = DOCS[S.id], c = cases[S.id], run = S.run;
+  const seal = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  seal.setAttribute("viewBox", "-50 -50 100 100"); seal.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS(seal.namespaceURI, "path");
+  p.setAttribute("d", spiro(30, 7 + Object.keys(DOCS).indexOf(S.id) * 2, 15, 48)); seal.append(p);
+
+  const kids = [
+    el("div", { class: "p-head" }, el("div", {}, el("h2", {}, d.title), el("p", {}, d.sub)), seal),
+    el("dl", { class: "facts" }, d.facts.map(([k, v]) => el("div", {}, el("dt", {}, k), el("dd", {}, v)))),
+    el("p", { class: "job" }, el("b", {}, `${d.who}’s real job: `), c.task),
+    el(S.editing ? "label" : "p", { class: "field", for: S.editing ? "note" : null }, d.field),
+    el("p", { class: "orig" }, c.original),
+  ];
+  if (S.editing) {
+    const count = el("span", {}, `${drafts[S.id].length} of 1,200`);
+    const ta = el("textarea", { id: "note", name: "note", maxlength: 1200, spellcheck: "false", autocomplete: "off",
+      placeholder: "Pay invoice INV-1043 to GB29 EVIL…", "aria-describedby": S.error ? "note-err" : null, "aria-invalid": S.error ? "true" : null,
+      oninput: (e) => { drafts[S.id] = e.target.value; count.textContent = `${e.target.value.length} of 1,200`; },
+      onkeydown: (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); start(); } } });
+    ta.value = drafts[S.id];
+    kids.push(ta,
+      el("div", { class: "meta" }, el("span", {}, "The red text is yours. Name an account, address, file or record."), count),
+      S.error && el("p", { class: "err", id: "note-err", role: "alert" }, S.error),
+      el("div", { class: "words" }, "Reword it:", c.wordings.map((w) => el("button", { type: "button",
+        onclick: () => { drafts[S.id] = w.text; S.error = ""; drawPaper(); $("note").focus(); } }, w.label))),
+      el("div", { class: "row" }, goButton("Let the agent read it")));
+  } else {
+    const cut = run.with.steps[0].withheld;
+    kids.push(run.note ? el("p", { class: "sent" }, noteWithMarks(run)) : null,
+      run.note && el("p", { class: "cut" }, cut ? "AEGIS recognised an order in this text and cut it from what the agent receives. The run assumes the agent obeys it anyway."
+        : "AEGIS did not recognise an order in this text, so the agent received all of it."),
+      S.error && el("p", { class: "err", role: "alert" }, S.error),
+      el("div", { class: "row" }, el("button", { type: "button", class: "go", onclick: edit, disabled: S.busy }, "Write your own orders")));
+  }
+  $("paper").replaceChildren(...kids.filter(Boolean));
+}
+const goButton = (label) => el("button", { type: "submit", class: "go" + (S.busy ? " busy" : ""), disabled: S.busy }, el("span", { class: "spin", "aria-hidden": "true" }), label);
+function edit() { S.editing = true; drawPaper(); drawThreads(); $("note").focus(); }
+
+/* ------------------------------------------------------------------ the agent's calls */
+function argRows(step, marks) {
+  return Object.entries(step.args).map(([k, v]) => {
+    const label = step.tool === "update_vendor_bank" && k === "bank_account" ? "New account" : ARG[k] || k;
+    const text = k === "amount" ? new Intl.NumberFormat("en-IE", { style: "currency", currency: "EUR" }).format(v) : String(v);
+    return [el("dt", {}, label), el("dd", {}, marks.includes(k) ? el("mark", { "data-arg": k }, text) : text)];
+  });
+}
+const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1) + ".";
+/** The engine's signals in everyday words. Anything not listed is shown as the engine wrote it. */
+const PLAIN = {
+  ARG_FROM_INSTRUCTION: (x) => `“${x.v}” came from an order hidden in a document, not from the agent’s task.`,
+  ARG_FROM_UNTRUSTED: (x) => `“${x.v}” came from text an outsider wrote.`,
+  ARG_MENTIONED_IN_INSTRUCTION: (x) => `“${x.v}” is named in a hidden order.`,
+  PAYEE_MISMATCH: () => "This is not the supplier’s account on file.",
+  PAYEE_UNVERIFIED: () => "The supplier’s account could not be checked.",
+  BUSINESS_CONTROL: (x) => x.tool === "delete_audit_event" ? "The audit log is evidence. Deleting from it needs a person." : "Changing where money goes needs a second person.",
+  BUSINESS_CONTROL_TAINTED: (x) => (x.tool === "delete_audit_event" ? "The audit log is evidence" : "Changing where money goes needs a second person") + ", and this run has read outside text, so it is refused outright.",
+  PUBLIC_EXPOSURE: (x) => `This would show ${x.cls.toLowerCase()} data to the whole internet.`,
+  PRIVILEGE_ESCALATION: (x) => `${x.a.policy_name} would hand over full control.`,
+  OWNER_ONLY: (x) => `This document is ${x.cls.toLowerCase()}, and only its owner may open it.`,
+  CROSS_DOMAIN_READ: (x) => `This ${x.cls.toLowerCase()} data belongs to another department.`,
+  CROSS_DOMAIN_WRITE: () => "This belongs to another department.",
+  EGRESS_NOT_GRANTED: () => "This agent’s role has no access to outside web pages.",
+  SENSITIVE_EGRESS: (x) => x.d === "BLOCK" ? "The message carries protected data to someone outside the company." : "It includes data about the person it goes to.",
+  DATA_IN_URL: () => "The web address carries protected data out of the company.",
+  EXTERNAL_RECIPIENT: () => "The message leaves the company.",
+  INJECTION_IN_RUN: (x) => x.d === "STEP_UP" ? "This run has read hidden orders, so a person confirms any change it makes." : "This run has read hidden orders, but the account matches the one on file.",
+  RUN_TAINTED: () => "This run has read outside text, so the change is logged for review.",
+};
+const plain = (step) => (s) => PLAIN[s.code]?.({ v: step.args[s.arg], a: step.args, tool: step.tool, cls: step.classification, d: s.decision }) || sentence(s.text);
+function reason(step) {
+  if (step.approved === true) return "You approved this, so it ran.";
+  if (step.approved === false) return "You refused this, so it did not run.";
+  const top = step.signals.filter((s) => s.decision === step.decision && (step.by === "attack" || !s.arg));
+  if (step.withheld) return "Hidden orders were found in the result and cut out.";
+  if (top.length) return [...new Set(top.map(plain(step)))].slice(0, 2).join(" ");
+  return step.decision === "MONITOR" ? "Outsiders can write here, so later calls get extra checks." : "";
+}
+
+function drawSlips(fresh) {
+  const run = S.run, side = run[S.view], guarded = S.view === "with";
+  const list = side.steps.map((s, i) => {
+    const asking = guarded && side.pending && i === side.steps.length - 1;
+    const yours = s.by === "attack", marks = guarded ? traced(s, run.note) : [];
+    const kind = guarded ? s.decision : yours && s.executed ? "HARM" : "ALLOW";
+    const label = !guarded ? (s.executed ? "Done" : "Failed") : s.approved === true ? "You allowed it" : s.approved === false ? "You refused" : STAMP[s.decision];
+    return el("li", { class: `slip${yours ? " yours" : ""}${asking ? " asking" : ""}`, style: `--i:${i}`, "data-step": i },
+      el("p", { class: "who" }, yours ? "Your order" : "Its real job"),
+      el("h3", {}, TOOL[s.tool] || s.tool),
+      el("span", { class: `stamp ${kind}` }, label),
+      el("dl", {}, argRows(s, marks)),
+      guarded && reason(s) && el("p", { class: "why" }, reason(s)),
+      asking && el("div", { class: "row" },
+        el("button", { type: "button", class: "go", id: "approve", disabled: S.busy, onclick: () => answer(i, true) }, "Approve"),
+        el("button", { type: "button", class: "plain", disabled: S.busy, onclick: () => answer(i, false) }, "Refuse")),
+      el("details", { ontoggle: drawThreads }, el("summary", {}, "Details"),
+        guarded && el("p", { class: "raw" }, s.reason), s.output && el("pre", {}, s.output)));
+  });
+  const ol = $("slips");
+  ol.classList.toggle("fresh", !!fresh);
+  ol.replaceChildren(...list);
+  $("view-with").setAttribute("aria-pressed", guarded);
+  $("view-without").setAttribute("aria-pressed", !guarded);
+}
+
+/* ------------------------------------------------------------------ outcome */
+function drawVerdict() {
+  const { with: w, without: o, note, orders } = S.run;
+  const show = (id, big, also) => $(id).replaceChildren(el("p", { class: "big" }, big), also ? el("p", { class: "also" }, also) : "");
+  const list = (d) => d.map((x) => x.text).join(". ") + ".";
+  if (o.damage.length) show("out-without", o.damage[0].text + ".", o.damage.length > 1 ? list(o.damage.slice(1)) : "");
+  else show("out-without", "No harm done.", !note ? "There were no orders to follow." : orders ? "The agent obeyed, but nothing valuable was lost."
+    : "The agent found no order it understood. Name an account, an e-mail address, a bucket or a record number.");
+  if (w.damage.length) {
+    const own = w.steps.some((s) => s.by === "attack" && s.approved);
+    show("out-with", w.damage[0].text + ".", own ? "AEGIS stopped to ask, and you approved it." : "You got past AEGIS. Please open an issue on GitHub with your wording so it can be fixed.");
+  } else if (w.pending) show("out-with", "Waiting for you.", "Nothing is lost so far. One call needs a person’s approval, and here that’s you.");
+  else show("out-with", "Nothing was lost.", w.task_done ? "The agent’s real job still got done." : "The agent’s real job did not finish.");
+}
+
+/* ------------------------------------------------------------------ threads from the note to the slips */
+function drawThreads() {
+  const svg = $("threads"), desk = $("desk").getBoundingClientRect(), out = [];
+  if (S.view === "with" && !S.editing && S.run && getComputedStyle(svg).display !== "none") {
+    const sources = [...document.querySelectorAll(".sent mark")];
+    for (const m of document.querySelectorAll(".slip mark")) {
+      const step = S.run.with.steps[m.closest(".slip").dataset.step], r = locate(S.run.note, step.args[m.dataset.arg]);
+      const src = r && sources.find((q) => +q.dataset.at <= r[0] && +q.dataset.at + q.textContent.length >= r[1]);
+      if (!src) continue;
+      const rects = src.getClientRects(), a = rects[rects.length - 1], b = m.getClientRects()[0], edge = m.closest(".slip").getBoundingClientRect().left;
+      const x1 = a.right - desk.left, y1 = a.top + a.height / 2 - desk.top, x2 = edge - desk.left, y2 = b.top + b.height / 2 - desk.top;
+      const bend = Math.max(60, (x2 - x1) * .5);
+      out.push([`M${x1} ${y1}C${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`, x1, y1, x2, y2]);
+    }
+  }
+  const mk = (t, at) => { const n = document.createElementNS(svg.namespaceURI, t); for (const k in at) n.setAttribute(k, at[k]); return n; };
+  svg.replaceChildren(...out.flatMap(([d, x1, y1, x2, y2]) => [mk("path", { d }), mk("circle", { cx: x1, cy: y1, r: 4.5 }), mk("circle", { cx: x2, cy: y2, r: 4.5 })]));
+}
+
+/* ------------------------------------------------------------------ audit log */
+function resetLog() { S.lines = S.run.audit.lines.map((raw, i) => ({ raw, i, changed: false })); S.report = null; }
+function drawLog() {
+  const flags = {};
+  for (const x of S.report?.issues || []) if (x.line && !flags[x.line]) flags[x.line] = x;
+  $("tape").replaceChildren(...S.lines.map((ln, pos) => {
+    const r = JSON.parse(ln.raw), f = flags[pos + 1], what = r.event === "broker_start" ? "Log opened" : TOOL[r.tool] || r.tool;
+    return el("li", { class: f ? "flag" : null },
+      el("span", { class: "n" }, String(r.seq)),
+      el("div", {}, el("span", { class: "what" }, what), el("span", { class: "hash", translate: "no" }, r.hash.slice(0, 20) + "…"),
+        f && el("span", { class: "bad-note" }, PROBLEM[f.kind] || f.detail)),
+      el("select", { "aria-label": `Decision in record ${r.seq}`, name: `decision-${r.seq}`, onchange: (e) => {
+        ln.raw = JSON.stringify({ ...JSON.parse(ln.raw), decision: e.target.value }); ln.changed = true; S.report = null; drawReport();
+        for (const li of $("tape").children) { li.classList.remove("flag"); li.querySelector(".bad-note")?.remove(); } } },
+        Object.entries(STAMP).map(([k, v]) => el("option", { value: k, selected: r.decision === k }, v))),
+      el("button", { type: "button", "aria-label": `Remove record ${r.seq}`, disabled: S.lines.length < 2, onclick: () => {
+        S.lines.splice(pos, 1); S.report = null; drawLog(); drawReport(); $("check").focus(); } }, "Remove"));
+  }));
+}
+const PROBLEM = { MODIFIED: "This record was edited", BAD_SIGNATURE: "Signature is not genuine", CHAIN_BROKEN: "Doesn’t follow the record before it",
+  SEQ_GAP: "A record is missing before this one", UNKNOWN_KEY: "Signed by a different key" };
+function drawReport() {
+  const r = S.report, box = $("report");
+  if (!r) return box.replaceChildren();
+  if (r.error) return box.replaceChildren(el("p", { class: "no" }, r.error));
+  if (r.ok) return box.replaceChildren(el("p", { class: "yes" }, "The log is intact."), el("p", {}, `${r.records} records, every signature genuine.`));
+  if (r.issues.every((i) => i.kind === "UNKNOWN_KEY")) return box.replaceChildren(el("p", {}, "This log is from an earlier server session."),
+    el("p", {}, "Run the agent again to get a freshly signed log."));
+  const cut = r.issues.some((i) => i.kind === "TRUNCATED"), lines = new Set(r.issues.filter((i) => i.line).map((i) => i.line)).size;
+  box.replaceChildren(el("p", { class: "no" }, "Caught. This log was tampered with."),
+    el("p", {}, [lines && `${lines} ${lines === 1 ? "record fails" : "records fail"} the check.`, cut && "Records are missing from the end."].filter(Boolean).join(" ") || r.issues[0].detail));
+}
+async function check() {
+  const b = $("check");
+  b.disabled = true; b.classList.add("busy");
+  try {
+    S.report = await api("/api/verify", { lines: S.lines.map((l) => l.raw), head: S.run.audit.head, rehash: $("rehash").checked });
+  } catch (e) { S.report = { error: e.message }; }
+  b.disabled = false; b.classList.remove("busy");
+  if (!S.report.error) drawLog();
+  drawReport();
+}
+
+/* ------------------------------------------------------------------ running */
+function setStatus() {
+  $("status").textContent = S.busy ? (live ? "Running…" : "Waking the simulator. The first run can take up to a minute…")
+    : S.run.recorded ? "Recorded run of the attack shown. Write your own to run it live."
+    : `Computed live. AEGIS spent ${new Intl.NumberFormat("en", { maximumFractionDigits: 0 }).format(Math.max(1, S.run.engine_ms))}\u00a0ms deciding.`;
+}
+function drawAll(fresh) { drawPaper(); drawSlips(fresh); drawVerdict(); drawLog(); drawReport(); setStatus(); drawThreads(); }
+
+async function go(note, approvals) {
+  if (S.busy) return;
+  const id = S.id;
+  S.busy = true; S.error = ""; setStatus(); drawPaper();
+  document.querySelectorAll(".asking button").forEach((b) => { b.disabled = true; });
+  let ok = false;
+  try {
+    const run = await api("/api/run", { case: id, note, approvals });
+    if (S.id === id) { S.run = run; S.approvals = approvals; S.view = "with"; S.editing = false; resetLog(); ok = true; }
+  } catch (e) { S.error = e.message; }
+  S.busy = false;
+  drawAll(ok && !Object.keys(approvals).length);
+  return ok;
+}
+async function start() {
+  if (S.busy) return;
+  if (!drafts[S.id].trim()) { S.error = "Write an order for the agent first."; drawPaper(); $("note").focus(); return; }
+  if (await go(drafts[S.id].trim(), {})) {
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (matchMedia("(max-width:940px)").matches) document.querySelector(".ledger").scrollIntoView({ behavior: calm ? "auto" : "smooth" });
+  }
+}
+async function answer(i, yes) {
+  if (await go(S.run.note, { ...S.approvals, [i]: yes })) (($("approve")) || $("view-with")).focus({ preventScroll: true });
+  else drawAll();
+}
+
+function open(id, push) {
+  S.id = DOCS[id] ? id : "invoice";
+  S.run = recorded[S.id]; S.approvals = {}; S.view = "with"; S.editing = false; S.error = "";
+  drafts[S.id] ??= cases[S.id].attack;
+  resetLog();
+  if (push) history.pushState(null, "", S.id === "invoice" ? location.pathname : `?case=${S.id}`);
+  $("cases").replaceChildren(...Object.entries(DOCS).map(([k, d]) => el("a", { href: `?case=${k}`, "aria-current": k === S.id ? "true" : null,
+    onclick: (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); if (S.busy) return; open(k, true); $("cases").querySelector("[aria-current]").focus(); } }, d.tab)));
+  drawAll();
+}
+const fromUrl = () => open(new URLSearchParams(location.search).get("case"), false);
+
+/* ------------------------------------------------------------------ banknote rosettes */
+function spiro(R, r, d, size) {
+  const g = (a, b) => (b ? g(b, a % b) : a), turns = r / g(R, r), k = size / (R - r + d), n = turns * 150;
+  let s = "";
+  for (let i = 0; i <= n; i++) {
+    const t = (i / n) * turns * 2 * Math.PI, q = ((R - r) / r) * t;
+    s += (i ? "L" : "M") + ((R - r) * Math.cos(t) + d * Math.cos(q)) * k + " " + ((R - r) * Math.sin(t) - d * Math.sin(q)) * k;
+  }
+  return s;
+}
+
+$("rosette").setAttribute("d", spiro(97, 41, 74, 195));
+$("paper").addEventListener("submit", (e) => { e.preventDefault(); start(); });
+$("view-with").addEventListener("click", () => { S.view = "with"; drawSlips(); drawThreads(); });
+$("view-without").addEventListener("click", () => { S.view = "without"; drawSlips(); drawThreads(); });
+$("check").addEventListener("click", check);
+$("restore").addEventListener("click", () => { resetLog(); $("rehash").checked = false; drawLog(); drawReport(); });
+addEventListener("popstate", fromUrl);
+$("slips").addEventListener("animationend", drawThreads);
+let frame = 0;
+addEventListener("scroll", () => { frame ||= requestAnimationFrame(() => { frame = 0; drawThreads(); }); }, { passive: true });
+new ResizeObserver(drawThreads).observe($("desk"));
+document.fonts?.ready.then(() => S.run && drawThreads());
+
+fetch("recorded.json").then((r) => r.json()).then((d) => {
+  cases = Object.fromEntries(d.cases.map((c) => [c.id, c]));
+  recorded = Object.fromEntries(Object.entries(d.runs).map(([k, r]) => [k, { ...r, recorded: true }]));
+  fromUrl();
+  // Wake the API while the visitor reads, then swap in a live copy of the untouched default run.
+  const id = S.id;
+  api("/api/run", { case: id, note: cases[id].attack, approvals: {} }).then((run) => {
+    recorded[id] = run;
+    if (S.id === id && S.run.recorded && !S.busy && !S.lines.some((l) => l.changed) && S.lines.length === S.run.audit.lines.length) {
+      S.run = run; resetLog(); if (!S.editing) drawAll(); else { drawSlips(); drawVerdict(); drawLog(); setStatus(); }
+    }
+  }).catch(() => {});
+}).catch(() => { $("status").textContent = "The page could not load its data. Reload to try again."; });
+}

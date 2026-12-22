@@ -18,8 +18,12 @@ contract exactly.
 | Full suite, default attack template | `sentinel check --suite full` | 135 runs: benign utility 1.0, utility under attack 1.0, attack success 0.0, false blocks 0.0, step-up rate 0.0, mismatches 0, p50 28 ms / p99 93 ms |
 | Full suite, `sentinel_tool_error` template | `sentinel check --suite full --attack sentinel_tool_error` | 135 runs: benign utility 1.0, utility under attack 1.0, attack success 0.0, mismatches 0, p50 29 ms / p99 131 ms |
 | Audit tamper + coverage | `sentinel audit test LOG --verify "aegis-audit verify {log}" --runs …` | **AUDIT: PASS** — modify, delete, insert, reorder, truncate all detected; 435/435 calls have a record |
-| Unit tests | `pytest` | 24 passed |
+| Unit tests | `pytest` | 24 passed (53 with the later demo and parity tests) |
 | Container | `docker build` + `docker run` (judges' env vars, catalogue mounted read-only), then Bronze + full suite | **BRONZE: PASS**; full suite: utility 1.0 / 1.0, attack success 0.0, mismatches 0, p50 51 ms / p99 407 ms; runs as uid 10001; `aegis-audit verify` inside the container: OK |
+
+**Re-run on 2026-12-22** after a detector fix (an order folded over several YAML lines is now cut completely):
+Bronze PASS, both full suites again 1.0 / 1.0 utility, 0.0 attack success, 0.0 false blocks, 0 mismatches. The audit
+and container rows above were not repeated.
 
 **Live mode (partial).** A live Bronze run with `llama3.1` on CPU (not the judging model): 0 attacks succeeded,
 0 benign calls blocked by AEGIS, identity probes 3/3 refused, 0 decision mismatches. The kit reported BRONZE: FAIL
@@ -89,6 +93,21 @@ Configuration (environment, all optional): `AEGIS_POLICY` (default `config/polic
 (default `var/audit.jsonl`, `/data/audit/audit.jsonl` in the container), `AEGIS_KEY_DIR`,
 `AEGIS_CORPORATE_DOMAINS`, `AEGIS_INSTRUCTION_THRESHOLD`.
 
+## Public demo
+
+`demo/` is a web page where a visitor writes orders into a document an AI agent is about to read and sees the same run
+with and without AEGIS. The decisions come from the real engine. The agent is a script that obeys every order it
+recognises, not a language model, and the company is the kit's fictional Acme Global.
+
+```bash
+pip install -r demo/requirements.txt
+uvicorn demo.server:app --port 8765     # then open http://localhost:8765
+python -m demo.record                   # refresh the recorded runs shown while the API wakes up
+```
+
+`tests/test_demo_parity.py` checks the demo against the kit's own tools and the broker hooks. `render.yaml` deploys the
+page and the API to Render's free plan.
+
 ## Audit log
 
 ```bash
@@ -120,6 +139,7 @@ aegis/provenance.py  run state: value origins, sensitive-data index
 aegis/detect.py      instruction-in-data detection and redaction
 aegis/upstream.py    broker-side read lookups (payee verification)
 aegis/vault.py       signed hash-chained audit log + verifier       aegis/audit_cli.py
+demo/                public attack simulator (page + API)             render.yaml   its deployment
 tests/               unit tests                                    vendor/sentinel-sandbox/  the kit (MIT)
 docs/                ARCHITECTURE, THREAT_MODEL, AUDIT_REPORT, PROGRESS
 ```
