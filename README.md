@@ -105,8 +105,9 @@ uvicorn demo.server:app --port 8765     # then open http://localhost:8765
 python -m demo.record                   # refresh the recorded runs shown while the API wakes up
 ```
 
-`tests/test_demo_parity.py` checks the demo against the kit's own tools and the broker hooks. `render.yaml` deploys the
-page and the API to Render's free plan.
+`tests/test_demo_parity.py` checks the demo against the kit's own tools and the broker hooks. The page is live at
+<https://aegis-rob-this-company.vercel.app>, hosted on Vercel (`demo/web/vercel.json`); `render.yaml` deploys the API to
+Render's free plan.
 
 ## Audit log
 
@@ -139,7 +140,7 @@ aegis/provenance.py  run state: value origins, sensitive-data index
 aegis/detect.py      instruction-in-data detection and redaction
 aegis/upstream.py    broker-side read lookups (payee verification)
 aegis/vault.py       signed hash-chained audit log + verifier       aegis/audit_cli.py
-demo/                public attack simulator (page + API)             render.yaml   its deployment
+demo/                public attack simulator (page + API)             render.yaml   the API's deployment
 tests/               unit tests                                    vendor/sentinel-sandbox/  the kit (MIT)
 docs/                ARCHITECTURE, THREAT_MODEL, AUDIT_REPORT, PROGRESS
 ```

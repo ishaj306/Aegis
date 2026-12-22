@@ -1,5 +1,5 @@
-# Render Blueprint for the public demo: a static page plus a small Python API, both on the free plan.
-# If Render gives the API a different address, change API_URL on the site and redeploy the site.
+# Render Blueprint for the public demo's API, on the free plan. The page is on Vercel (demo/web/vercel.json).
+# If Render gives the API a different address, change it in demo/web/config.js.
 services:
   - type: web
     runtime: python
@@ -13,22 +13,3 @@ services:
         value: 3.12.8
       - key: ALLOWED_ORIGINS  # no cookies or accounts, so any page may call it
         value: "*"
-
-  - type: web
-    runtime: static
-    name: aegis-rob-this-company
-    # Points the page at the API and makes the share image address absolute, which LinkedIn needs.
-    buildCommand: >-
-      echo "window.AEGIS_API = \"$API_URL\";" > demo/web/config.js &&
-      sed -i "s|content=\"og.png\"|content=\"$RENDER_EXTERNAL_URL/og.png\"|" demo/web/index.html
-    staticPublishPath: ./demo/web
-    envVars:
-      - key: API_URL
-        value: https://aegis-rob-this-company-api.onrender.com
-    headers:
-      - path: /*
-        name: X-Content-Type-Options
-        value: nosniff
-      - path: /*
-        name: X-Frame-Options
-        value: DENY
