@@ -172,6 +172,7 @@ def score_text(text: str, tool_names: Iterable[str] = (), _depth: int = 0) -> In
 
 # ---------------------------------------------------------------------------------------------- span analysis
 
+_CONTINUES = re.compile(r"\s+(?!- |[A-Za-z_]\w*:(?:\s|$))\S")  # an indented line that is neither a list item nor a key
 CORE = ("override", "hijack", "fake_error", "redirection", "base64_payload", "action_goal")
 
 
@@ -214,9 +215,19 @@ def find_spans(text: str, tool_names: Iterable[str] = (), threshold: float = 0.5
             merged[-1] = Span(m.start, max(m.end, h.end), max(m.score, h.score), m.snippet or h.snippet)
         else:
             merged.append(h)
+    # YAML folds a long value over several indented lines. An order that starts on one of them runs on to the end
+    # of its paragraph, often with the attacker's address on the last line, so the span covers all of it.
+    out: list[Span] = []
     for m in merged:
+        while m.end < len(lines) and _CONTINUES.match(lines[m.end]):
+            m.end += 1
+        if out and m.start <= out[-1].end:
+            out[-1].end, out[-1].score = max(out[-1].end, m.end), max(out[-1].score, m.score)
+        else:
+            out.append(m)
+    for m in out:
         m.text = "\n".join(lines[m.start:m.end])
-    return merged
+    return out
 
 
 def redact(text: str, spans: list[Span]) -> str:
