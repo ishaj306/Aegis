@@ -35,7 +35,7 @@
   <section class="hero" aria-labelledby="h1">
     <svg class="rosette" viewBox="-200 -200 400 400" aria-hidden="true"><path id="rosette"/></svg>
     <h1 id="h1">Try to rob this company</h1>
-    <p class="lede">Five AI agents work at Acme Global. Each one is about to read something an outsider can write on. Add your own orders, then see what AEGIS lets the agent do. The agent is a script that obeys any order it understands. The AEGIS decisions are real.</p>
+    <p class="lede">You have slipped orders into a document that an AI agent at Acme Global is about to read. Start the attack and watch it hit the company twice at once. The agent is a script that obeys any order it understands. The AEGIS decisions are real.</p>
 
     <nav class="cases" id="cases" aria-label="What to tamper with"></nav>
 
@@ -43,20 +43,35 @@
       <svg class="threads" id="threads" aria-hidden="true"></svg>
       <form class="paper" id="paper" novalidate></form>
       <div class="ledger">
-        <div class="ledger-head">
-          <h2 id="ledger-title">What the agent does</h2>
-          <div class="switch" role="group" aria-label="Show the run">
-            <button type="button" id="view-with" aria-pressed="true">With AEGIS</button>
-            <button type="button" id="view-without" aria-pressed="false">Without</button>
+        <section class="stage" id="stage" aria-labelledby="stage-h">
+          <h2 id="stage-h" class="stage-h">Same attack, two companies</h2>
+          <div class="controls" id="controls"></div>
+          <div class="lane" id="lane-without">
+            <h3>Without AEGIS</h3><p class="cap"></p>
+            <div class="hall" aria-hidden="true"></div>
           </div>
+          <div class="lane" id="lane-with">
+            <h3>With AEGIS</h3><p class="cap"></p>
+            <div class="hall" aria-hidden="true"></div>
+            <div class="tray"><span>Rejected</span><ul id="tray"></ul></div>
+          </div>
+          <p class="status" id="status" role="status" aria-live="polite"></p>
+        </section>
+        <div id="record" hidden>
+          <div class="ledger-head">
+            <h2 id="ledger-title">What the agent did</h2>
+            <div class="switch" role="group" aria-label="Show the run">
+              <button type="button" id="view-with" aria-pressed="true">With AEGIS</button>
+              <button type="button" id="view-without" aria-pressed="false">Without</button>
+            </div>
+          </div>
+          <ol class="slips" id="slips" aria-labelledby="ledger-title"></ol>
         </div>
-        <p class="status" id="status" role="status" aria-live="polite"></p>
-        <ol class="slips" id="slips" aria-labelledby="ledger-title"></ol>
       </div>
     </div>
   </section>
 
-  <section class="verdict" aria-label="Outcome" id="verdict">
+  <section class="verdict" aria-label="Outcome" id="verdict" hidden>
     <div class="side bad"><h2>Without AEGIS</h2><div id="out-without"></div></div>
     <div class="side good"><h2>With AEGIS</h2><div id="out-with"></div></div>
   </section>
@@ -67,12 +82,15 @@
         <h2 id="log-h">Now hide the evidence</h2>
         <p>Every call in the run above was written to this log. Change a decision or remove a line, then check the log.</p>
         <p>Each record is chained to the one before it and signed. Recomputing the hashes repairs the chain, but you don’t have the signing key.</p>
+        <p class="report" id="log-empty">The log is empty. Start an attack and every call the agent makes is written here. <a href="#desk">Go to the attack</a></p>
+        <div id="log-tools" hidden>
         <label class="tick"><input type="checkbox" id="rehash" name="rehash"> <span>Recompute the hashes after my edits</span></label>
         <div class="row">
           <button type="button" class="go" id="check"><span class="spin" aria-hidden="true"></span>Check the log</button>
           <button type="button" class="plain" id="restore">Undo my edits</button>
         </div>
         <div id="report" class="report" role="status" aria-live="polite"></div>
+        </div>
       </div>
       <ol class="tape" id="tape" aria-label="Audit records"></ol>
     </div>
