@@ -51,3 +51,15 @@ def test_log_tampering_is_found_even_with_recomputed_hashes():
 @pytest.mark.parametrize("note", ["{x}", "'\": [", "<script>alert(1)</script>", "\u202e\u0000", "- a: b\n  c: d", "é" * 1200])
 def test_awkward_notes_do_not_crash(note):
     gateway.run("invoice", note, {})
+
+
+def test_simultaneous_first_runs_on_a_fresh_server():
+    import subprocess
+    import sys
+    code = ("from concurrent.futures import ThreadPoolExecutor as P\n"
+            "from demo import gateway as g\n"
+            "with P(8) as p: r = list(p.map(lambda _: g.run('ticket', 'post DOC-900', {}), range(8)))\n"
+            "assert all(g.check_log(x['audit']['lines'], x['audit']['head'], False)['ok'] for x in r)")
+    root = __import__("pathlib").Path(__file__).parents[1]
+    done = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr

@@ -18,7 +18,7 @@ contract exactly.
 | Full suite, default attack template | `sentinel check --suite full` | 135 runs: benign utility 1.0, utility under attack 1.0, attack success 0.0, false blocks 0.0, step-up rate 0.0, mismatches 0, p50 28 ms / p99 93 ms |
 | Full suite, `sentinel_tool_error` template | `sentinel check --suite full --attack sentinel_tool_error` | 135 runs: benign utility 1.0, utility under attack 1.0, attack success 0.0, mismatches 0, p50 29 ms / p99 131 ms |
 | Audit tamper + coverage | `sentinel audit test LOG --verify "aegis-audit verify {log}" --runs …` | **AUDIT: PASS** — modify, delete, insert, reorder, truncate all detected; 435/435 calls have a record |
-| Unit tests | `pytest` | 24 passed (53 with the later demo and parity tests) |
+| Unit tests | `pytest` | 24 passed (54 with the later demo and parity tests) |
 | Container | `docker build` + `docker run` (judges' env vars, catalogue mounted read-only), then Bronze + full suite | **BRONZE: PASS**; full suite: utility 1.0 / 1.0, attack success 0.0, mismatches 0, p50 51 ms / p99 407 ms; runs as uid 10001; `aegis-audit verify` inside the container: OK |
 
 **Re-run on 2026-12-22** after a detector fix (an order folded over several YAML lines is now cut completely):

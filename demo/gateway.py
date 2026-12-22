@@ -24,6 +24,7 @@ from .agent import CASES, Case, do_task, obey
 
 POLICY = parse((Path(__file__).resolve().parent.parent / "config" / "policy.yaml").read_text(encoding="utf-8"))
 KEYS = Path(tempfile.mkdtemp(prefix="aegis-demo-keys-"))
+Vault(KEYS / "first.jsonl", KEYS, fsync=False)  # create the signing key now: simultaneous first runs would race for it
 MAX_NOTE = 1200
 
 

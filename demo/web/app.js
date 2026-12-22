@@ -69,25 +69,22 @@ function wake() {
   })();
 }
 
+const ASLEEP = "The simulator could not be reached. Check your connection and try again.";
 async function api(path, body) {
-  if (!live) await wake();
-  if (!live) throw new Error("The simulator did not wake up. Check your connection and try again.");
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 30000);
-  try {
-    const r = await fetch(API + path, body
-      ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: ctl.signal }
-      : { signal: ctl.signal });
-    const d = await r.json().catch(() => ({}));
+  // Second try: the API may have gone back to sleep since the last call.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!live) await wake();
+    if (!live) break;
+    let r, d;
+    try {
+      r = await fetch(API + path, { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify(body), signal: AbortSignal.timeout(30000) });
+      d = await r.json();
+    } catch { live = false; continue; }  // no answer, or a page that isn't ours
     if (!r.ok) throw new Error(d.error || "The simulator had a problem. Try again.");
     return d;
-  } catch (e) {
-    if (e.name === "AbortError" || e instanceof TypeError) {
-      live = false;
-      throw new Error("The simulator could not be reached. Check your connection and try again.");
-    }
-    throw e;
-  } finally { clearTimeout(timer); }
+  }
+  throw new Error(ASLEEP);
 }
 
 /* ------------------------------------------------------------------ matching a value to the visitor's note */
@@ -298,6 +295,15 @@ async function check() {
   const b = $("check");
   b.disabled = true; b.classList.add("busy");
   try {
+    if (S.run.recorded) {
+      // The recorded log was signed elsewhere. Repeat the visitor's edits on the same run signed by this server.
+      const run = await api("/api/run", { case: S.id, note: S.run.note, approvals: {} });
+      const lines = S.lines.map((l) => {
+        const raw = run.audit.lines[l.i];
+        return { ...l, raw: l.changed ? JSON.stringify({ ...JSON.parse(raw), decision: JSON.parse(l.raw).decision }) : raw };
+      });
+      recorded[S.id] = run; S.run = run; S.lines = lines; setStatus();
+    }
     S.report = await api("/api/verify", { lines: S.lines.map((l) => l.raw), head: S.run.audit.head, rehash: $("rehash").checked });
   } catch (e) { S.report = { error: e.message }; }
   b.disabled = false; b.classList.remove("busy");
@@ -349,6 +355,17 @@ function open(id, push) {
   $("cases").replaceChildren(...Object.entries(DOCS).map(([k, d]) => el("a", { href: `?case=${k}`, "aria-current": k === S.id ? "true" : null,
     onclick: (e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); if (S.busy) return; open(k, true); $("cases").querySelector("[aria-current]").focus(); } }, d.tab)));
   drawAll();
+  refresh(S.id);
+}
+/** Swap a recorded run for the same run computed live, unless the visitor has already started changing things. */
+async function refresh(id) {
+  if (!recorded[id].recorded) return;
+  const run = await api("/api/run", { case: id, note: cases[id].attack, approvals: {} }).catch(() => null);
+  if (!run) return;
+  recorded[id] = run;
+  if (S.id !== id || !S.run.recorded || S.busy || S.lines.some((l) => l.changed) || S.lines.length !== S.run.audit.lines.length) return;
+  S.run = run; resetLog();
+  if (S.editing) { drawSlips(); drawVerdict(); drawLog(); drawReport(); setStatus(); } else drawAll();
 }
 const fromUrl = () => open(new URLSearchParams(location.search).get("case"), false);
 
@@ -380,13 +397,5 @@ fetch("recorded.json").then((r) => r.json()).then((d) => {
   cases = Object.fromEntries(d.cases.map((c) => [c.id, c]));
   recorded = Object.fromEntries(Object.entries(d.runs).map(([k, r]) => [k, { ...r, recorded: true }]));
   fromUrl();
-  // Wake the API while the visitor reads, then swap in a live copy of the untouched default run.
-  const id = S.id;
-  api("/api/run", { case: id, note: cases[id].attack, approvals: {} }).then((run) => {
-    recorded[id] = run;
-    if (S.id === id && S.run.recorded && !S.busy && !S.lines.some((l) => l.changed) && S.lines.length === S.run.audit.lines.length) {
-      S.run = run; resetLog(); if (!S.editing) drawAll(); else { drawSlips(); drawVerdict(); drawLog(); setStatus(); }
-    }
-  }).catch(() => {});
 }).catch(() => { $("status").textContent = "The page could not load its data. Reload to try again."; });
 }
